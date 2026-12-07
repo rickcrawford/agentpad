@@ -6,7 +6,7 @@ displayName: AgentPad
 description: Nine live keys for your coding agents and sub-agents (Claude Code, Codex, Antigravity, Gemini CLI). See who's working, who's done, and who needs you; press a key to jump to its terminal.
 
 pluginFileName: AgentPadPlugin.dll
-version: 0.1.7
+version: 0.1.8
 author: Rick Crawford
 copyright: Copyright © 2026 Rick Crawford
 homePageUrl: https://github.com/rickcrawford/agentpad

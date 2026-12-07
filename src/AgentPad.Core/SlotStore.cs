@@ -5,6 +5,7 @@ namespace AgentPad.Core
     using System.Diagnostics;
     using System.IO;
     using System.Linq;
+    using System.Runtime.InteropServices;
 
     /// <summary>
     /// Reads ~/.agentboard/slots/*.json and applies the lifecycle rules that hooks alone can't:
@@ -103,13 +104,25 @@ namespace AgentPad.Core
             var sessions = all.Where(r => !r.IsSubagent && !String.IsNullOrEmpty(r.Session))
                 .GroupBy(r => r.Session, StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.Ts).First(), StringComparer.Ordinal);
+            var pidCache = new Dictionary<Int32, Boolean>();
             var keep = new List<AgentRecord>();
 
             foreach (var r in all)
             {
                 var age = now - r.Ts;
+                var pidDead = false;
+                if (r.Pid > 0)
+                {
+                    if (!pidCache.TryGetValue(r.Pid, out var alive))
+                    {
+                        alive = isAlive(r.Pid);
+                        pidCache[r.Pid] = alive;
+                    }
 
-                if (age > StaleTtl.TotalSeconds || (r.Pid > 0 && !isAlive(r.Pid)))
+                    pidDead = !alive;
+                }
+
+                if (age > StaleTtl.TotalSeconds || pidDead)
                 {
                     expired.Add(r.Key);
                     continue;
@@ -162,6 +175,19 @@ namespace AgentPad.Core
 
         public static Boolean IsProcessAlive(Int32 pid)
         {
+            if (pid <= 0)
+            {
+                return false;
+            }
+
+            // On macOS/Linux, Process.GetProcessById snapshots the entire kernel process table (KERN_PROC_ALL).
+            // kill(pid, 0) checks liveness in a single zero-allocation syscall.
+            if (!OperatingSystem.IsWindows())
+            {
+                var rc = PosixKill(pid, 0);
+                return rc == 0 || Marshal.GetLastPInvokeError() == 1; // 1 = EPERM (exists, owned by another user)
+            }
+
             try
             {
                 using var p = Process.GetProcessById(pid);
@@ -172,6 +198,9 @@ namespace AgentPad.Core
                 return false;
             }
         }
+
+        [DllImport("libc", EntryPoint = "kill", SetLastError = true)]
+        private static extern Int32 PosixKill(Int32 pid, Int32 sig);
 
         private static void SweepStaleTempEntries(String dir)
         {

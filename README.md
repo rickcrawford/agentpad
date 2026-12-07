@@ -163,7 +163,7 @@ Optional `~/.agentboard/config.json`:
 
 ```json
 {
-  "fps": 10,
+  "fps": 6,
   "animations": true,
   "shows": true,
   "idleShows": true,
@@ -182,7 +182,7 @@ Built-in launcher IDs: `claude`, `agy`, `codex`, `copilot`, `gemini`, `aider`, `
 Building the plugin yourself requires the [.NET 10 SDK](https://dotnet.microsoft.com/download):
 
 ```bash
-dotnet run --project tests/AgentPad.Tests     # 32 unit tests (core, renderer, prompts, controls, shows, bootstrap)
+dotnet run --project tests/AgentPad.Tests     # 33 unit tests (core, renderer, prompts, controls, shows, bootstrap, perf)
 bash tests/hooks-test.sh                      # 47 hook, CLI, ask, MCP, install, and uninstall tests
 dotnet build -c Release src/AgentPadPlugin    # builds and hot-reloads into Logi Plugin Service
 bash scripts/pack.sh                          # writes dist/AgentPad.lplug4 + .lp5 profiles + OS archives

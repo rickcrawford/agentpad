@@ -128,8 +128,8 @@ namespace AgentPad.Core
                 return new ControlSpec("MOTION", "0", "Calm Pad", "static keys", "tap: speed", col, Lit: false, StepFill: 0, StepCount: 4);
             }
 
-            var fill = fps <= 6 ? 1 : fps <= 12 ? 2 : fps <= 22 ? 3 : 4;
-            return new ControlSpec("MOTION", "FPS", $"{fps} FPS", "live animations", "tap: speed / calm", col, Lit: fps != 10, StepFill: fill, StepCount: 4);
+            var fill = fps <= 4 ? 1 : fps <= 6 ? 2 : fps <= 10 ? 3 : 4;
+            return new ControlSpec("MOTION", "FPS", $"{fps} FPS", "live animations", "tap: speed / calm", col, Lit: fps != 6, StepFill: fill, StepCount: 4);
         }
 
         public static ControlSpec SetupHooks(Int32 wiredCount)
@@ -216,16 +216,22 @@ namespace AgentPad.Core
                 return frame;
             }
 
-            var overlay = new Canvas(width, height);
+            using var overlay = new Canvas(width, height);
             overlay.Clear(new Rgba(0, 0, 0, 0));
             ShowRenderer.Draw(overlay, show, keyIndex, nowSeconds);
-            return new KeyFrame { Png = frame.Png, Texts = frame.Texts, OverlayPng = overlay.ToPng(), Animated = true };
+            return new KeyFrame
+            {
+                Png = frame.Png,
+                Texts = frame.Texts,
+                OverlayPng = overlay.HasInk ? overlay.ToPng() : null,
+                Animated = true,
+            };
         }
 
         /// <summary>Draws the single-key workspace launcher/status tile for <c>AgentPadWorkspaceFolder</c>.</summary>
         public static KeyFrame RenderWorkspaceEntry(WorkspaceSummary summary, Int32 width, Int32 height, Double nowSeconds)
         {
-            var c = new Canvas(width, height);
+            using var c = new Canvas(width, height);
             c.Clear(Theme.Background);
             var texts = new List<TextOp>();
             var s = Math.Min(width, height) / 116.0;
@@ -304,7 +310,7 @@ namespace AgentPad.Core
         /// <summary>Renders a detailed Page 2 control/steering key with header badge, value, plain-English detail, and optional 4-step meter.</summary>
         public static KeyFrame RenderControl(ControlSpec spec, Int32 width, Int32 height)
         {
-            var c = new Canvas(width, height);
+            using var c = new Canvas(width, height);
             c.Clear(Theme.Background);
             var texts = new List<TextOp>();
             var s = Math.Min(width, height) / 116.0;
@@ -357,7 +363,7 @@ namespace AgentPad.Core
 
         private static KeyFrame RenderBase(Tile tile, Int32 width, Int32 height, Double nowSeconds)
         {
-            var c = new Canvas(width, height);
+            using var c = new Canvas(width, height);
             c.Clear(Theme.Background);
             var texts = new List<TextOp>();
             var s = Math.Min(width, height) / 116.0;

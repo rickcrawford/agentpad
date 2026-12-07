@@ -45,7 +45,7 @@ namespace Loupedeck.AgentPadPlugin
 
             try
             {
-                return FaceDrawer.Draw(AgentPadPlugin.Hub.Render(key, w, h), w, h);
+                return FaceDrawer.DrawSlot(key, AgentPadPlugin.Hub.Render(key, w, h), w, h);
             }
             catch (Exception ex)
             {

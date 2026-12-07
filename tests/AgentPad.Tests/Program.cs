@@ -49,6 +49,7 @@ namespace AgentPad.Tests
             Run(nameof(SteeringStorePersistsModeAndEffort), SteeringStorePersistsModeAndEffort);
             Run(nameof(WorkspaceSummaryAndEntryBadgeRenderCleanly), WorkspaceSummaryAndEntryBadgeRenderCleanly);
             Run(nameof(HookBootstrapExtractsSafelyAndConfiguresIdempotently), HookBootstrapExtractsSafelyAndConfiguresIdempotently);
+            Run(nameof(RenderingAllocatesZeroLohAndCachesDuplicateFrames), RenderingAllocatesZeroLohAndCachesDuplicateFrames);
 
             Console.WriteLine();
             Console.WriteLine($"{_passed} passed, {Failures.Count} failed");
@@ -67,7 +68,70 @@ namespace AgentPad.Tests
                 Preview.Icon(args[1]);
             }
 
+            if (args.Length >= 1 && args[0] == "bench")
+            {
+                RunBench();
+            }
+
             return Failures.Count == 0 ? 0 : 1;
+        }
+
+        private static void RunBench()
+        {
+            var b = new Board();
+            var recs = new List<AgentRecord>
+            {
+                A("s1", AgentState.Running, 1000),
+                A("s2", AgentState.Running, 1000),
+                A("s3", AgentState.Running, 1000),
+                A("s4", AgentState.Running, 1000),
+                A("s5", AgentState.NeedsYou, 1000),
+                A("s6", AgentState.Done, 1000),
+            };
+            foreach (var r in recs)
+            {
+                r.Beats.AddRange(new Int64[] { 995, 997, 999, 1000 });
+            }
+
+            b.Update(recs, 1001);
+            var show = new Show(ShowKind.GiantCat, 1000, 7.2, 7);
+
+            // Warmup JIT.
+            for (var i = 0; i < 9; i++)
+            {
+                KeyFace.Render(b.Tiles[i], 116, 116, 1001.5, show, i);
+            }
+
+            GC.Collect(2, GCCollectionMode.Forced, true);
+            var g0Before = GC.CollectionCount(0);
+            var g2Before = GC.CollectionCount(2);
+            var memBefore = GC.GetAllocatedBytesForCurrentThread();
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+
+            // 50 ticks of normal 6-agent board + 50 ticks with GiantCat show (900 key renders total = ~10s at 10 FPS).
+            for (var tick = 0; tick < 50; tick++)
+            {
+                var t = 1001.0 + (tick * 0.1);
+                for (var i = 0; i < 9; i++)
+                {
+                    KeyFace.Render(b.Tiles[i], 116, 116, t, null, i);
+                }
+            }
+
+            for (var tick = 0; tick < 50; tick++)
+            {
+                var t = 1001.0 + (tick * 0.1);
+                for (var i = 0; i < 9; i++)
+                {
+                    KeyFace.Render(b.Tiles[i], 116, 116, t, show, i);
+                }
+            }
+
+            sw.Stop();
+            var allocMb = (GC.GetAllocatedBytesForCurrentThread() - memBefore) / (1024.0 * 1024.0);
+            var g0 = GC.CollectionCount(0) - g0Before;
+            var g2 = GC.CollectionCount(2) - g2Before;
+            Console.WriteLine($"BENCH 900 key renders: {sw.Elapsed.TotalMilliseconds:F1} ms | {allocMb:F2} MB allocated | Gen0={g0} Gen2/LOH={g2}");
         }
 
         private static void Run(String name, Action test)
@@ -273,13 +337,24 @@ namespace AgentPad.Tests
                 "middle button finish targets row 1: " + String.Join(",", ch.Current.Rows ?? Array.Empty<Int32>()));
             Assert(Math.Abs(ch.Current.Duration - ShowRenderer.ParadeRowSeconds) < 0.01, "1-row duration: " + ch.Current.Duration);
 
+            var middleOverlays = 0;
             for (var k = 0; k < 9; k++)
             {
-                var frame = KeyFace.Render(b.Tiles[k], 116, 116, 1001.9, ch.Current, k);
+                // At t=1003.3 (halfway through the 4.6s middle-row parade), George & Willow are right across the middle row!
+                var frame = KeyFace.Render(b.Tiles[k], 116, 116, 1003.3, ch.Current, k);
                 var inMiddleRow = k >= 3 && k <= 5;
                 Assert(ch.Current.AffectsKey(k) == inMiddleRow, $"AffectsKey({k})");
-                Assert((frame.OverlayPng != null) == inMiddleRow, $"OverlayPng on key {k}");
+                if (!inMiddleRow)
+                {
+                    Assert(frame.OverlayPng == null, $"no OverlayPng outside middle row on key {k}");
+                }
+                else if (frame.OverlayPng != null)
+                {
+                    middleOverlays++;
+                }
             }
+
+            Assert(middleOverlays >= 1, "cats drawn on middle row buttons");
 
             // Mid-parade, agent "h" on key index 7 (bottom row -> row 2) also finishes: row 2 queues right behind row 1!
             initial[7] = A("h", AgentState.Done);
@@ -447,44 +522,46 @@ namespace AgentPad.Tests
 
         private static void PngIsValid()
         {
-            var c = new Canvas(4, 3);
+            using var c = new Canvas(4, 3);
             c.Clear(new Rgba(10, 20, 30));
-            var png = c.ToPng();
-            Assert(png[0] == 0x89 && png[1] == (Byte)'P' && png[2] == (Byte)'N' && png[3] == (Byte)'G', "signature");
-
-            static UInt32 ReadU32(Byte[] b, Int32 o) => ((UInt32)b[o] << 24) | ((UInt32)b[o + 1] << 16) | ((UInt32)b[o + 2] << 8) | b[o + 3];
-            var w = ReadU32(png, 16);
-            var h = ReadU32(png, 20);
-            Assert(w == 4 && h == 3 && png[24] == 8 && png[25] == 6, $"IHDR {w}x{h} bd={png[24]} ct={png[25]}");
-
-            using var idat = new MemoryStream();
-            var pos = 8;
-            var sawIend = false;
-            while (pos < png.Length)
+            foreach (var png in new[] { c.ToPng(), c.ToFastPng() })
             {
-                var len = (Int32)ReadU32(png, pos);
-                var kind = System.Text.Encoding.ASCII.GetString(png, pos + 4, 4);
-                if (kind == "IDAT")
+                Assert(png[0] == 0x89 && png[1] == (Byte)'P' && png[2] == (Byte)'N' && png[3] == (Byte)'G', "signature");
+
+                static UInt32 ReadU32(Byte[] b, Int32 o) => ((UInt32)b[o] << 24) | ((UInt32)b[o + 1] << 16) | ((UInt32)b[o + 2] << 8) | b[o + 3];
+                var w = ReadU32(png, 16);
+                var h = ReadU32(png, 20);
+                Assert(w == 4 && h == 3 && png[24] == 8 && png[25] == 6, $"IHDR {w}x{h} bd={png[24]} ct={png[25]}");
+
+                using var idat = new MemoryStream();
+                var pos = 8;
+                var sawIend = false;
+                while (pos < png.Length)
                 {
-                    idat.Write(png, pos + 8, len);
-                }
-                else if (kind == "IEND")
-                {
-                    sawIend = true;
+                    var len = (Int32)ReadU32(png, pos);
+                    var kind = System.Text.Encoding.ASCII.GetString(png, pos + 4, 4);
+                    if (kind == "IDAT")
+                    {
+                        idat.Write(png, pos + 8, len);
+                    }
+                    else if (kind == "IEND")
+                    {
+                        sawIend = true;
+                    }
+
+                    pos += 12 + len;
                 }
 
-                pos += 12 + len;
+                Assert(sawIend && pos == png.Length, "chunks aligned to IEND");
+                idat.Position = 0;
+                using var zs = new System.IO.Compression.ZLibStream(idat, System.IO.Compression.CompressionMode.Decompress);
+                using var rawStream = new MemoryStream();
+                zs.CopyTo(rawStream);
+                var raw = rawStream.ToArray();
+                Assert(raw.Length == 3 * ((4 * 4) + 1), "scanline byte count: " + raw.Length);
+                Assert(raw[0] == 0 && raw[1] == 10 && raw[2] == 20 && raw[3] == 30 && raw[4] == 255,
+                    $"pixel(0,0)=({raw[1]},{raw[2]},{raw[3]},{raw[4]})");
             }
-
-            Assert(sawIend && pos == png.Length, "chunks aligned to IEND");
-            idat.Position = 0;
-            using var zs = new System.IO.Compression.ZLibStream(idat, System.IO.Compression.CompressionMode.Decompress);
-            using var rawStream = new MemoryStream();
-            zs.CopyTo(rawStream);
-            var raw = rawStream.ToArray();
-            Assert(raw.Length == 3 * ((4 * 4) + 1), "scanline byte count: " + raw.Length);
-            Assert(raw[0] == 0 && raw[1] == 10 && raw[2] == 20 && raw[3] == 30 && raw[4] == 255,
-                $"pixel(0,0)=({raw[1]},{raw[2]},{raw[3]},{raw[4]})");
         }
 
         private static void AnimatedFlagMatchesState()
@@ -711,6 +788,35 @@ namespace AgentPad.Tests
             }
 
             Directory.Delete(root, true);
+        }
+
+        private static void RenderingAllocatesZeroLohAndCachesDuplicateFrames()
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "agentpad-perf-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "s1.json"),
+                "{\"tool\":\"claude\",\"kind\":\"session\",\"session\":\"s1\",\"project\":\"api\",\"state\":\"running\",\"ts\":1000,\"since\":990,\"beats\":[995,998,999]}");
+            var now = 1000.05;
+            var hub = new AgentHub(new SlotStore(dir, () => (Int64)now, _ => true), () => now, idleSeconds: () => 0);
+            hub.Refresh();
+
+            // Warmup & prime cache at both keypad (116x116) and Options+ preview (80x80) sizes.
+            var first116 = hub.Render(0, 116, 116);
+            var first80 = hub.Render(0, 80, 80);
+
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var second116 = hub.Render(0, 116, 116);
+            var second80 = hub.Render(0, 80, 80);
+            var cachedAlloc = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            Assert(Object.ReferenceEquals(first116, second116) && Object.ReferenceEquals(first80, second80), "dual-size frame cache hit");
+            Assert(cachedAlloc < 512, "cache hit allocates virtually nothing: " + cachedAlloc);
+            Assert(first116.Png.Length < 85_000, "PNG frame stays below 85 KB LOH threshold: " + first116.Png.Length);
+
+            Assert(SlotStore.IsProcessAlive(Environment.ProcessId), "current process detected alive via fast syscall");
+            Assert(!SlotStore.IsProcessAlive(Int32.MaxValue), "bogus PID detected dead");
+
+            Directory.Delete(dir, true);
         }
 
         private static void HookBootstrapExtractsSafelyAndConfiguresIdempotently()

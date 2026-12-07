@@ -34,12 +34,16 @@ namespace AgentPad.Core
         private readonly Choreographer _choreographer = new();
         private readonly Boolean[] _animated = new Boolean[Board.Keys];
         private readonly String[] _signatures = new String[Board.Keys];
+        private readonly CachedKeyFrame[] _cachePrimary = new CachedKeyFrame[Board.Keys];
+        private readonly CachedKeyFrame[] _cacheSecondary = new CachedKeyFrame[Board.Keys];
         private readonly Func<Double> _clock;
         private readonly Func<Double> _idleSeconds;
         private readonly String _rootDir;
         private readonly IReadOnlyList<LauncherSpec> _launchers;
         private Timer _refreshTimer;
         private Timer _animTimer;
+        private Boolean _animRunning;
+        private Int32 _refreshPeriodMs = 1000;
         private FileSystemWatcher _watcher;
         private FileSystemWatcher _promptWatcher;
         private FileSystemWatcher _configWatcher;
@@ -122,11 +126,15 @@ namespace AgentPad.Core
             lock (this._gate)
             {
                 Array.Clear(this._signatures, 0, Board.Keys);
+                Array.Clear(this._cachePrimary, 0, Board.Keys);
+                Array.Clear(this._cacheSecondary, 0, Board.Keys);
             }
 
-            this.Refresh();
+            this._refreshPeriodMs = 1000;
             this._refreshTimer = new Timer(_ => this.RefreshTimerTick(), null, 1000, 1000);
-            this.StartAnimTimer();
+            this._animRunning = false;
+            this._animTimer = new Timer(_ => this.AnimationTick(), null, Timeout.Infinite, Timeout.Infinite);
+            this.Refresh();
 
             this._watcher = TryWatch(this._store.Directory);
             this._promptWatcher = TryWatch(this._prompts.QuestionsDir);
@@ -135,15 +143,56 @@ namespace AgentPad.Core
 
         private void StartAnimTimer()
         {
-            this._animTimer?.Dispose();
+            lock (this._gate)
+            {
+                this.SyncAnimTimerLocked(this.AnyAnimatedLocked(this._clock()));
+            }
+        }
+
+        private Boolean AnyAnimatedLocked(Double now)
+        {
             if (!this.Settings.Animations)
             {
-                this._animTimer = null;
+                return false;
+            }
+
+            if (this._activeQuestionId == null && this._choreographer.Current?.IsActive(now) == true)
+            {
+                return true;
+            }
+
+            for (var i = 0; i < Board.Keys; i++)
+            {
+                if (this._animated[i])
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private void SyncAnimTimerLocked(Boolean shouldAnimate)
+        {
+            if (this._animTimer == null)
+            {
                 return;
             }
 
-            var period = (Int32)Math.Round(1000.0 / Math.Clamp(this.Settings.Fps, 2, 30));
-            this._animTimer = new Timer(_ => this.AnimationTick(), null, period, period);
+            if (!shouldAnimate || !this.Settings.Animations)
+            {
+                if (this._animRunning)
+                {
+                    this._animRunning = false;
+                    this._animTimer.Change(Timeout.Infinite, Timeout.Infinite);
+                }
+
+                return;
+            }
+
+            var period = (Int32)Math.Round(1000.0 / Math.Clamp(this.Settings.Fps, 2, 15));
+            this._animRunning = true;
+            this._animTimer.Change(period, period);
         }
 
         private FileSystemWatcher TryWatch(String dir)
@@ -169,6 +218,7 @@ namespace AgentPad.Core
 
         public void Stop()
         {
+            this._animRunning = false;
             this._refreshTimer?.Dispose();
             this._refreshTimer = null;
             this._animTimer?.Dispose();
@@ -298,10 +348,12 @@ namespace AgentPad.Core
                 var activeShow = activeQ == null && this._choreographer.Current?.IsActive(now) == true
                     ? this._choreographer.Current
                     : null;
+                var anyAnimated = false;
                 for (var i = 0; i < Board.Keys; i++)
                 {
                     var tile = this._board.Tiles[i];
                     var keyShowActive = activeShow != null && activeShow.AffectsKey(i);
+                    var tileAnim = IsTileAnimated(tile, now);
                     var sig = SignatureOf(tile, now, keyShowActive);
                     if (!String.Equals(sig, this._signatures[i], StringComparison.Ordinal))
                     {
@@ -309,10 +361,23 @@ namespace AgentPad.Core
                         dirty[i] = true;
                     }
 
-                    if (!keyShowActive && !IsTileAnimated(tile, now))
+                    if (keyShowActive || tileAnim)
+                    {
+                        this._animated[i] = this.Settings.Animations;
+                        anyAnimated = true;
+                    }
+                    else
                     {
                         this._animated[i] = false;
                     }
+                }
+
+                this.SyncAnimTimerLocked(anyAnimated);
+                var targetRefreshMs = (records.Count > 0 || questions.Count > 0 || activeShow != null) ? 1000 : 5000;
+                if (this._refreshTimer != null && targetRefreshMs != this._refreshPeriodMs)
+                {
+                    this._refreshPeriodMs = targetRefreshMs;
+                    this._refreshTimer.Change(targetRefreshMs, targetRefreshMs);
                 }
 
                 var waitingRecords = records.Where(r => r.State == AgentState.NeedsYou).ToList();
@@ -442,15 +507,33 @@ namespace AgentPad.Core
             {
                 Show activeShow = null;
                 var cancelledIdle = false;
+                var anyStillAnimated = false;
                 lock (this._gate)
                 {
+                    var now = this._clock();
                     if (this._choreographer.IsIdleShowActive && this._choreographer.CancelIfUserActive(this._idleSeconds()))
                     {
                         cancelledIdle = true;
                     }
-                    else if (this._activeQuestionId == null && this._choreographer.Current?.IsActive(this._clock()) == true)
+                    else if (this._activeQuestionId == null && this._choreographer.Current?.IsActive(now) == true)
                     {
                         activeShow = this._choreographer.Current;
+                        anyStillAnimated = true;
+                    }
+
+                    for (var i = 0; i < Board.Keys; i++)
+                    {
+                        if (this._animated[i])
+                        {
+                            anyStillAnimated = true;
+                            break;
+                        }
+                    }
+
+                    if (!cancelledIdle && !anyStillAnimated)
+                    {
+                        this.SyncAnimTimerLocked(false);
+                        return;
                     }
                 }
 
@@ -474,21 +557,61 @@ namespace AgentPad.Core
             }
         }
 
-        /// <summary>Renders key <c>i</c> at the given pixel size. Thread-safe.</summary>
+        /// <summary>Renders key <c>i</c> at the given pixel size, with per-size frame caching to avoid duplicate rasterization.</summary>
         public KeyFrame Render(Int32 key, Int32 width, Int32 height)
         {
             Tile tile;
             Show show;
             Double now;
+            String baseSig;
+            Int64 animBucket;
             lock (this._gate)
             {
                 now = this._clock();
                 tile = this._board.Tiles[key];
                 show = this._activeQuestionId == null ? this._choreographer.Current : null;
+                var keyShowActive = show != null && show.IsActive(now) && show.AffectsKey(key);
+                var isAnim = keyShowActive || IsTileAnimated(tile, now);
+                baseSig = keyShowActive
+                    ? $"SHOW:{(Int32)show.Kind}:{show.Start:0.###}:{SignatureOf(tile, now, false)}"
+                    : SignatureOf(tile, now, false);
+                animBucket = isAnim && this.Settings.Animations
+                    ? (Int64)Math.Floor(now * Math.Clamp(this.Settings.Fps, 2, 15))
+                    : 0L;
+
+                var p = this._cachePrimary[key];
+                if (p.Frame != null && p.Width == width && p.Height == height && p.Bucket == animBucket && String.Equals(p.Sig, baseSig, StringComparison.Ordinal))
+                {
+                    return p.Frame;
+                }
+
+                var s = this._cacheSecondary[key];
+                if (s.Frame != null && s.Width == width && s.Height == height && s.Bucket == animBucket && String.Equals(s.Sig, baseSig, StringComparison.Ordinal))
+                {
+                    return s.Frame;
+                }
             }
 
             var frame = KeyFace.Render(tile, width, height, now, show, key);
-            this._animated[key] = frame.Animated && this.Settings.Animations;
+            lock (this._gate)
+            {
+                this._animated[key] = frame.Animated && this.Settings.Animations;
+                var entry = new CachedKeyFrame(width, height, animBucket, baseSig, frame);
+                if (this._cachePrimary[key].Frame == null || (this._cachePrimary[key].Width == width && this._cachePrimary[key].Height == height))
+                {
+                    this._cachePrimary[key] = entry;
+                }
+                else
+                {
+                    this._cacheSecondary[key] = entry;
+                }
+
+                if (this._animated[key] && !this._animRunning)
+                {
+                    this.SyncAnimTimerLocked(true);
+                }
+            }
+
             return frame;
         }
 
@@ -685,10 +808,10 @@ namespace AgentPad.Core
             return st;
         }
 
-        /// <summary>Live calm/motion dimmer roller for the keypad (0 = calm static, 6, 12, 20, 30 fps).</summary>
+        /// <summary>Live calm/motion dimmer roller for the keypad (0 = calm static, 4, 6, 10, 15 fps).</summary>
         public String StepCalmFps(Int32 delta)
         {
-            Int32[] steps = { 0, 6, 12, 20, 30 };
+            Int32[] steps = { 0, 4, 6, 10, 15 };
             var cur = !this.Settings.Animations ? 0 : this.Settings.Fps;
             var idx = 0;
             for (var i = 0; i < steps.Length; i++)
@@ -719,7 +842,7 @@ namespace AgentPad.Core
         /// <summary>Steps keypad motion speed with wraparound (for single-button keypad tapping).</summary>
         public String CycleCalmFps()
         {
-            Int32[] order = { 10, 20, 30, 0, 6 };
+            Int32[] order = { 6, 10, 15, 0, 4 };
             var cur = !this.Settings.Animations ? 0 : this.Settings.Fps;
             var best = 0;
             for (var i = 0; i < order.Length; i++)
@@ -849,13 +972,14 @@ namespace AgentPad.Core
             var pid = q.Pid;
             Task.Run(() => TerminalFocus.Focus(tty, pid));
         }
+        private readonly record struct CachedKeyFrame(Int32 Width, Int32 Height, Int64 Bucket, String Sig, KeyFrame Frame);
     }
 
     public sealed class PadSettings
     {
         private static readonly JsonSerializerOptions PrettyJson = new() { WriteIndented = true, NewLine = "\n" };
 
-        public Int32 Fps { get; set; } = 10;
+        public Int32 Fps { get; set; } = 6;
         public Boolean Animations { get; set; } = true;
         public Boolean Shows { get; set; } = true;
         public Boolean IdleShows { get; set; } = true;

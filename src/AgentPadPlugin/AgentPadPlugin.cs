@@ -73,7 +73,7 @@ namespace Loupedeck.AgentPadPlugin
                 return BitmapImage.FromArray(ms.ToArray());
             }
 
-            var canvas = new Canvas(fallbackSize, fallbackSize);
+            using var canvas = new Canvas(fallbackSize, fallbackSize);
             Whimsy.GeorgeBadge(canvas);
             return BitmapImage.FromArray(canvas.ToPng());
         }

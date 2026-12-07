@@ -1,5 +1,12 @@
 # Release Notes
 
+## v0.1.8 (2026-12-06)
+
+- Eliminated Large Object Heap (LOH) allocations in `Canvas`: replaced per-frame `215 KB` `Single[]` pixel buffers with pooled `Byte[]` buffers (`ArrayPool<Byte>.Shared`) and reusable thread-local PNG streams, cutting benchmark frame allocations by ~43x (`379 MB -> 8.7 MB` across 900 renders) and dropping Gen2/LOH garbage collections from `89` to `0`.
+- Specialized SDF shape rasterization in `Canvas` (hollow-interior skipping on `StrokeRoundRect` and `Comet`, solid-span fills on `FillRoundRect`, squared-distance and edge-box culling on circles, ellipses, lines, polylines, and polygons, and integer straight-alpha blending), roughly halving per-frame rasterizer CPU time.
+- Replaced `Process.GetProcessById(pid)` on macOS and Linux with a zero-allocation POSIX `kill(pid, 0)` liveness check plus per-refresh PID deduplication, avoiding repeated `KERN_PROC_ALL` kernel process-table snapshots during heavy hook activity.
+- Added dual-size frame and `BitmapImage` caching across `AgentHub` and `FaceDrawer` (covering both `116x116` keypad tiles and `80x80` Logi Options+ preview tiles), lowered the default animation rate to `6 FPS`, and auto-paused the animation timer (`Timeout.Infinite`) whenever no tile is animating.
+
 ## v0.1.7 (2026-12-06)
 
 - `install.sh` and `install.ps1` now extract `AgentPad.lplug4` directly into `LogiPluginService/Plugins/AgentPad` and hot-reload in place (`loupedeck:plugin/AgentPad/reload`) instead of calling `uninstall` first. Existing keypad layouts stay live across upgrades with no orange warning icons and no modal install click required.
