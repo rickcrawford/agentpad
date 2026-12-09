@@ -4,6 +4,7 @@
 
 - GitHub Copilot sessions now show up on the keypad. The installers and **Setup agent hooks & MCP** write `~/.copilot/hooks/agentpad.json` (or `$COPILOT_HOME/hooks/`), which the Copilot CLI, Copilot chat in VS Code, and the GitHub Copilot app all read. Uninstalling deletes that file.
 - Copilot starts hooks in parallel, so `SessionStart` can arrive after the first prompt. `agent-status` now ignores a Copilot `SessionStart` for a session that already has a slot, so a working session no longer flips back to idle.
+- CI moved to the Node 24 releases of its GitHub Actions (`actions/checkout@v7`, `actions/setup-dotnet@v6`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`, `actions/attest-build-provenance@v4`, `softprops/action-gh-release@v3`), which clears the Node.js 20 deprecation warnings on every run.
 
 ## v0.1.8 (2026-12-06)
 
