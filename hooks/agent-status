@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# agent-status: turns hook events from Claude Code, Codex, Antigravity CLI (agy) and Gemini CLI
+# agent-status: turns hook events from Claude Code, Codex, Antigravity CLI (agy), Gemini CLI and GitHub Copilot
 # into one small JSON file per agent / sub-agent in ~/.agentboard/slots/. AgentPad watches that folder.
 #
 #   agent-status <tool> [event] [json]
@@ -87,6 +87,8 @@ KEY="$(printf '%s' "$KEY" | tr -c 'A-Za-z0-9_.-' '_')"
 FILE="$DIR/$KEY.json"
 # Do not resurrect a finished session whose green box already expired and disappeared.
 [ "$IS_IDLE_PROMPT" = 1 ] && [ ! -f "$FILE" ] && exit 0
+# Copilot starts hooks in parallel, so SessionStart can land after the first prompt. Don't reset a running session.
+[ "$TOOL" = copilot ] && [ "$EVENT" = SessionStart ] && [ -f "$FILE" ] && exit 0
 NOW="$(date +%s)"
 
 LOCK="$DIR/.lock.$KEY"

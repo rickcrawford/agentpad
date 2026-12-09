@@ -8,6 +8,7 @@ namespace AgentPad.Tests
     using System.IO;
     using System.Linq;
     using System.Text.Json;
+    using System.Text.Json.Nodes;
     using AgentPad.Core;
 
     internal static class Program
@@ -827,6 +828,7 @@ namespace AgentPad.Tests
             Directory.CreateDirectory(Path.Combine(home, ".codex"));
             Directory.CreateDirectory(Path.Combine(home, ".gemini", "antigravity-cli"));
             Directory.CreateDirectory(Path.Combine(home, ".cursor"));
+            Directory.CreateDirectory(Path.Combine(home, ".copilot"));
             File.WriteAllText(
                 Path.Combine(home, ".claude", "settings.json"),
                 "{\"theme\":\"dark\",\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/local/bin/other-hook\"}]}]}}\n");
@@ -858,6 +860,10 @@ namespace AgentPad.Tests
             Assert(File.Exists(Path.Combine(home, "Downloads", "AgentPad", "AgentPad-Keypad.lp5")), "exported Keypad .lp5 to Downloads/AgentPad");
             var claudeText = File.ReadAllText(Path.Combine(home, ".claude", "settings.json"));
             Assert(claudeText.Contains("other-hook") && claudeText.Contains("agent-status"), "preserved user hook alongside agent-status");
+            var copilotFile = Path.Combine(home, ".copilot", "hooks", "agentpad.json");
+            Assert(res.ConfiguredTargets.Contains("copilot") && File.Exists(copilotFile), "wrote ~/.copilot/hooks/agentpad.json");
+            var copilot = JsonNode.Parse(File.ReadAllText(copilotFile));
+            Assert((Int32)copilot["version"] == 1 && ((String)copilot["hooks"]["PreToolUse"][0]["bash"]).Contains("agent-status\" copilot"), "copilot hook runs agent-status copilot via bash");
 
             // 3. Immediate re-run is idempotent (0 files rewritten).
             var res2 = HookBootstrap.ConfigureAgentHooks(assets, home, wireMcp: true, exportDownloads: true, isWindowsOverride: false);
@@ -866,10 +872,13 @@ namespace AgentPad.Tests
             // 4. Windows mode writes powershell.exe hook + MCP commands cleanly.
             var homeWin = Path.Combine(Path.GetTempPath(), "agentpad-boot-win-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Path.Combine(homeWin, ".claude"));
+            Directory.CreateDirectory(Path.Combine(homeWin, ".copilot"));
             var resWin = HookBootstrap.ConfigureAgentHooks(assets, homeWin, wireMcp: true, exportDownloads: true, isWindowsOverride: true);
             Assert(resWin.UpdatedFiles > 0 && File.Exists(Path.Combine(homeWin, ".agentboard", "bin", "agent-status.ps1")), "windows scripts extracted");
             var claudeMcp = File.ReadAllText(Path.Combine(homeWin, ".claude.json"));
             Assert(claudeMcp.Contains("powershell.exe") && claudeMcp.Contains("agentpad.ps1"), "windows MCP uses powershell.exe");
+            var copilotWin = JsonNode.Parse(File.ReadAllText(Path.Combine(homeWin, ".copilot", "hooks", "agentpad.json")));
+            Assert(((String)copilotWin["hooks"]["Stop"][0]["powershell"]).StartsWith("powershell.exe") && copilotWin["hooks"]["Stop"][0]["bash"] == null, "windows copilot hook uses the powershell key");
 
             Directory.Delete(home, true);
             Directory.Delete(homeWin, true);

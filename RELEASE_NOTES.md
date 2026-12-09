@@ -1,5 +1,10 @@
 # Release Notes
 
+## Unreleased
+
+- GitHub Copilot sessions now show up on the keypad. The installers and **Setup agent hooks & MCP** write `~/.copilot/hooks/agentpad.json` (or `$COPILOT_HOME/hooks/`), which the Copilot CLI, Copilot chat in VS Code, and the GitHub Copilot app all read. Uninstalling deletes that file.
+- Copilot starts hooks in parallel, so `SessionStart` can arrive after the first prompt. `agent-status` now ignores a Copilot `SessionStart` for a session that already has a slot, so a working session no longer flips back to idle.
+
 ## v0.1.8 (2026-12-06)
 
 - Eliminated Large Object Heap (LOH) allocations in `Canvas`: replaced per-frame `215 KB` `Single[]` pixel buffers with pooled `Byte[]` buffers (`ArrayPool<Byte>.Shared`) and reusable thread-local PNG streams, cutting benchmark frame allocations by ~43x (`379 MB -> 8.7 MB` across 900 renders) and dropping Gen2/LOH garbage collections from `89` to `0`.

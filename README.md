@@ -8,7 +8,7 @@ AgentPad puts your sessions and their sub-agents onto the nine LCD keys of a [Lo
 
 ## What the keys show
 
-Hooks wire up Claude Code, Codex CLI, Antigravity CLI (`agy`), and Gemini CLI automatically. Cursor, Aider, Copilot, CI jobs, and scripts can report in through the `agentpad` CLI or the built-in MCP server.
+Hooks wire up Claude Code, Codex CLI, Antigravity CLI (`agy`), Gemini CLI, and GitHub Copilot automatically. Copilot hooks live in `~/.copilot/hooks/`, which the Copilot CLI, Copilot chat in VS Code, and the GitHub Copilot app all read. Cursor, Aider, CI jobs, and scripts can report in through the `agentpad` CLI or the built-in MCP server.
 
 | Live board | Question deck | Controls (page 2) | Full-pad show |
 | :---: | :---: | :---: | :---: |
@@ -41,7 +41,7 @@ Press **`>`** below the keypad to reach the second page of controls (included au
 | `EFFORT` (`1/4` to `4/4`) | Cycles how hard agents should think in `~/.agentboard/mode.json`: **Fast** (`quick pass`), **Balanced** (`default depth`), **Deep** (`thorough check`), or **Max** (`deepest thinking`). |
 | `IDLE CATS` (`ON` / `OFF`) | Toggles `idleShows` in `~/.agentboard/config.json` so George and Willow visit automatically after your computer has been idle for 2 minutes (`idleSeconds`), without needing a button press. |
 | `MOTION` (`FPS` / `Calm`) | Steps keypad animation rate (`10`, `20`, `30`, `Calm` static `0 fps`, `6 fps`) and saves it to `config.json`. |
-| `SETUP` (`Hooks+MCP`) | One-tap setup or repair: backs up configs and wires hooks + MCP across Claude Code, Codex, Antigravity, Cursor, and Gemini. |
+| `SETUP` (`Hooks+MCP`) | One-tap setup or repair: backs up configs and wires hooks + MCP across Claude Code, Codex, Antigravity, Cursor, Gemini, and GitHub Copilot. |
 | `PREVIEW` / `WORKSPACE` | Plays a test show in the full profile, or exits back to your main layout when using the 1-button Workspace folder (holding any key for 0.5s also exits). |
 
 **Terminal switching caveats.** On macOS, pressing a key selects the exact tab in Terminal.app or iTerm2, since both expose tab TTYs to AppleScript. Ghostty, Warp, and VS Code's integrated terminal don't expose tab TTYs, so on macOS those show live status without switching tabs. On Windows, pressing a key brings the owning Windows Terminal, PowerShell, or editor window to the front, though Windows Terminal doesn't expose an API to switch its internal tabs from outside.
@@ -103,7 +103,7 @@ Once the plugin is installed, you don't have to drag nine actions onto nine keys
 1. **One button on your current profile.** In [Logi Options+](https://www.logitech.com/software/logi-options-plus.html), drag **AgentPad Workspace (all 9 keys)** from **AgentPad > Agent keys** onto any single key. Closed, that button shows a live summary badge (running count, campfire, George napping, or `ASK`). Tap it to open all nine AgentPad keys on page 1 and controls on page 2 (`>`); hold any key for half a second to exit back to your main layout.
 2. **Import a full profile.** In the top profile bar of Logi Options+, click **`+` > Import Profile** and open **`Downloads/AgentPad/AgentPad-Keypad.lp5`** in Finder (`~/Downloads/AgentPad/AgentPad-Keypad.lp5` on macOS) or File Explorer (`%USERPROFILE%\Downloads\AgentPad\AgentPad-Keypad.lp5` on Windows), plus `AgentPad-Dialpad.lp5` if you have the Dialpad. That populates all nine agent keys on page 1 and utility/show controls on page 2 in one import. **Agent 1** through **Agent 9** are also under **AgentPad > Agent keys** if you prefer placing individual keys yourself.
 
-**Installing from the Logi Marketplace.** If you install AgentPad directly from the Logi Marketplace instead of running the terminal script, press **Setup agent hooks & MCP** (under **AgentPad > Agent tools** or on page 2 of the workspace/profile) to wire Claude, Codex, Antigravity, and Gemini hooks + MCP in one tap.
+**Installing from the Logi Marketplace.** If you install AgentPad directly from the Logi Marketplace instead of running the terminal script, press **Setup agent hooks & MCP** (under **AgentPad > Agent tools** or on page 2 of the workspace/profile) to wire Claude, Codex, Antigravity, Gemini, and Copilot hooks + MCP in one tap.
 
 Restart any agent sessions that were already running so they pick up the hooks, or run `bash ~/.agentboard/release/current/scripts/demo.sh` (or `bash scripts/demo.sh` from a clone) to put a pretend team on the pad for 90 seconds. The first time you press a key on macOS, allow *Logi Plugin Service* to control Terminal or iTerm2 so tab switching works.
 

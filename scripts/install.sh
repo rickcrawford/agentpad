@@ -149,7 +149,24 @@ if [ -f "$HOME/.gemini/settings.json" ] || command -v gemini >/dev/null; then
       SessionStart:* BeforeAgent:* BeforeTool:* AfterAgent:* Notification:* SessionEnd:*)"; fi
 fi
 
-# ── 6. Opt-in MCP registration (--with-mcp, or cleaned up on --uninstall) ─────
+# ── 6. GitHub Copilot ─────────────────────────────────────────────────────────
+# Copilot CLI, the GitHub Copilot app, and VS Code agent mode read every file in hooks/, so AgentPad owns one.
+COPILOT_DIR="${COPILOT_HOME:-$HOME/.copilot}"
+if [ -d "$COPILOT_DIR" ] || command -v copilot >/dev/null; then
+  say "GitHub Copilot"
+  f="$COPILOT_DIR/hooks/agentpad.json"
+  if [ "$MODE" = uninstall ]; then
+    if [ -f "$f" ]; then rm -f "$f"; say "  removed    $f"; fi
+  else
+    write "$f" "$(jq -n --arg cmd "\"$BIN\" copilot" '
+      { version: 1,
+        hooks: ([ "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUseFailure", "Notification",
+                  "SubagentStart", "SubagentStop", "Stop", "SessionEnd" ]
+                | map({ key: ., value: [{ type: "command", bash: $cmd, timeoutSec: 5 }] }) | from_entries) }')"
+  fi
+fi
+
+# ── 7. Opt-in MCP registration (--with-mcp, or cleaned up on --uninstall) ─────
 if [ "$WITH_MCP" = true ] || [ "$MODE" = uninstall ]; then
   AP_CMD="$(dirname "$BIN")/agentpad"
   for mcp_file in "$HOME/.claude.json" "$HOME/.cursor/mcp.json" "$HOME/.gemini/antigravity/mcp_config.json"; do

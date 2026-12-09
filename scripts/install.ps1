@@ -1,5 +1,5 @@
 # AgentPad Windows installer: installs PowerShell hook scripts + CLI (no jq needed), wires up
-# Claude Code, Codex CLI, Antigravity CLI, and Gemini CLI, and opens AgentPad.lplug4 if bundled.
+# Claude Code, Codex CLI, Antigravity CLI, Gemini CLI, and GitHub Copilot, and opens AgentPad.lplug4 if bundled.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -WithMcp
@@ -152,6 +152,26 @@ if ((Test-Path (Join-Path $HomeDir '.gemini\settings.json')) -or (Get-Command ge
     Write-Host 'Gemini CLI'
     Merge-HooksJson (Join-Path $HomeDir '.gemini\settings.json') 'gemini' 5000 $true @(
         'SessionStart:*', 'BeforeAgent:*', 'BeforeTool:*', 'AfterAgent:*', 'Notification:*', 'SessionEnd:*')
+}
+
+$CopilotDir = if ($env:COPILOT_HOME) { $env:COPILOT_HOME } else { Join-Path $HomeDir '.copilot' }
+if ((Test-Path $CopilotDir) -or (Get-Command copilot -ErrorAction SilentlyContinue)) {
+    # Copilot CLI, the GitHub Copilot app, and VS Code agent mode read every file in hooks\, so AgentPad owns one.
+    Write-Host 'GitHub Copilot'
+    $f = Join-Path $CopilotDir 'hooks\agentpad.json'
+    if ($Uninstall) {
+        if (Test-Path $f) {
+            if ($DryRun) { Write-Host "  would remove $f" } else { Remove-Item -Force $f; Write-Host "  removed    $f" }
+        }
+    } else {
+        $Cmd = "powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$HookScript`" copilot"
+        $hooks = [ordered]@{}
+        foreach ($ev in @('SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUseFailure', 'Notification',
+                'SubagentStart', 'SubagentStop', 'Stop', 'SessionEnd')) {
+            $hooks[$ev] = @([ordered]@{ type = 'command'; powershell = $Cmd; timeoutSec = 5 })
+        }
+        Write-Config $f ([ordered]@{ version = 1; hooks = $hooks } | ConvertTo-Json -Depth 10)
+    }
 }
 
 if ($WithMcp -or $Uninstall) {

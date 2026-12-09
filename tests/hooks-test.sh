@@ -73,6 +73,23 @@ echo "Gemini CLI"
 printf '%s' '{"hook_event_name":"Notification","session_id":"g1","cwd":"/Users/me/code/cli","notification_type":"ToolPermission","message":"Allow run_shell_command?"}' | "$HOOK" gemini
 check "gemini permission notification → needs you" g1 '.state=="needs_you" and .detail=="Allow run_shell_command?"'
 
+echo "GitHub Copilot"
+copilot() { printf '%s' "$1" | "$HOOK" copilot; }
+copilot '{"hook_event_name":"UserPromptSubmit","session_id":"gh1","timestamp":1796755209279,"cwd":"/Users/me/code/site","prompt":"ping"}'
+check "copilot prompt → running" gh1 '.tool=="copilot" and .state=="running" and .project=="site"'
+copilot '{"hook_event_name":"SessionStart","session_id":"gh1","timestamp":1796755206069,"cwd":"/Users/me/code/site","source":"new","initial_prompt":"ping"}'
+check "late SessionStart keeps the session running" gh1 '.state=="running"'
+copilot '{"hook_event_name":"PreToolUse","session_id":"gh1","cwd":"/Users/me/code/site","tool_name":"Bash","tool_input":{"command":"echo pong"}}'
+check "copilot tool call → beat + tool name" gh1 '.detail=="Bash" and (.beats|length)==1'
+copilot '{"hook_event_name":"Notification","session_id":"gh1","cwd":"/Users/me/code/site","notification_type":"permission_prompt","message":"Allow Bash?"}'
+check "copilot permission prompt → needs you" gh1 '.state=="needs_you" and .detail=="Allow Bash?"'
+copilot '{"hook_event_name":"Stop","session_id":"gh1","cwd":"/Users/me/code/site","transcript_path":"/tmp/t.jsonl","stop_reason":"end_turn","stop_hook_active":false}'
+check "copilot stop → done" gh1 '.state=="done"'
+copilot '{"hook_event_name":"SessionStart","session_id":"gh2","cwd":"/Users/me/code/site","source":"new"}'
+check "copilot first SessionStart → idle" gh2 '.state=="idle"'
+copilot '{"hook_event_name":"SessionEnd","session_id":"gh1","cwd":"/Users/me/code/site","reason":"complete"}'
+gone "copilot session end removes the slot" gh1
+
 
 echo "agentpad CLI"
 AP="$HERE/hooks/agentpad"
@@ -147,20 +164,20 @@ printf '%s' '{"hook_event_name":"PreToolUse","session_id":"q2","cwd":"/x/$(touch
 [ "$(stat -c %a "$SLOTS/q1.json" 2>/dev/null || stat -f %Lp "$SLOTS/q1.json")" = "600" ] && { pass=$((pass+1)); echo "  ok   slot files are owner-only"; } || { fail=$((fail+1)); echo "  FAIL permissions"; }
 
 echo "Installer"
-mkdir -p "$HOME/Downloads" "$HOME/.claude"
+mkdir -p "$HOME/Downloads" "$HOME/.claude" "$HOME/.copilot"
 printf '{"theme":"dark"}\n' > "$HOME/.claude/settings.json"
 AGENTPAD_SKIP_OPEN=1 bash "$HERE/scripts/install.sh" --with-mcp >/dev/null
 [ -f "$HOME/Downloads/AgentPad/AgentPad-Keypad.lp5" ] && [ -f "$HOME/Downloads/AgentPad/AgentPad-Dialpad.lp5" ] \
   && jq -e '.theme=="dark" and (.hooks.SessionStart|length)>=1' "$HOME/.claude/settings.json" >/dev/null \
   && jq -e '.mcpServers.agentpad.args==["mcp"]' "$HOME/.claude.json" >/dev/null \
-  && { pass=$((pass+1)); echo "  ok   install.sh exports Downloads/AgentPad/*.lp5 and merges hooks + MCP"; } \
+  && { pass=$((pass+1)); echo "  ok   install.sh exports Downloads/AgentPad/*.lp5 and merges hooks (Claude, Copilot) + MCP"; } \
   || { fail=$((fail+1)); echo "  FAIL install.sh"; }
 
 AGENTPAD_SKIP_OPEN=1 bash "$HERE/uninstall.sh" >/dev/null
 [ ! -d "$HOME/Downloads/AgentPad" ] && [ ! -d "$HOME/.agentboard/bin" ] \
   && jq -e '.theme=="dark" and (.hooks // null)==null' "$HOME/.claude/settings.json" >/dev/null \
   && jq -e '(.mcpServers.agentpad // null)==null' "$HOME/.claude.json" >/dev/null \
-  && { pass=$((pass+1)); echo "  ok   uninstall.sh removes Downloads/AgentPad, bin, hooks, and MCP"; } \
+  && { pass=$((pass+1)); echo "  ok   uninstall.sh removes Downloads/AgentPad, bin, hooks (Claude, Copilot), and MCP"; } \
   || { fail=$((fail+1)); echo "  FAIL uninstall.sh"; }
 
 echo

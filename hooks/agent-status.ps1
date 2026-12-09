@@ -1,5 +1,5 @@
 # agent-status.ps1: Windows PowerShell hook handler (no jq needed).
-# Turns hook events from Claude Code, Codex, Antigravity CLI (agy) and Gemini CLI
+# Turns hook events from Claude Code, Codex, Antigravity CLI (agy), Gemini CLI and GitHub Copilot
 # into atomic JSON slot files in ~/.agentboard/slots/. Always silent, always exits 0.
 $ErrorActionPreference = 'SilentlyContinue'
 try {
@@ -102,6 +102,8 @@ try {
     $key = $rawKey -replace '[^A-Za-z0-9_.-]', '_'
     $file = Join-Path $dir "$key.json"
     if ($isIdlePrompt -and -not (Test-Path $file)) { exit 0 }
+    # Copilot starts hooks in parallel, so SessionStart can land after the first prompt. Don't reset a running session.
+    if ($tool -eq 'copilot' -and $ev -eq 'SessionStart' -and (Test-Path $file)) { exit 0 }
     $now = [int64][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
 
     $mutex = New-Object System.Threading.Mutex($false, "Local\AgentPad_$key")

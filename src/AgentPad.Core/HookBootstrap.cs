@@ -187,7 +187,19 @@ namespace AgentPad.Core
                 }
             }
 
-            // 5. MCP registration
+            // 5. GitHub Copilot (CLI, the GitHub Copilot app, and VS Code agent mode share ~/.copilot/hooks/*.json)
+            var copilotHome = String.IsNullOrEmpty(homeDir) ? Environment.GetEnvironmentVariable("COPILOT_HOME") : null;
+            var copilotDir = String.IsNullOrEmpty(copilotHome) ? Path.Combine(home, ".copilot") : copilotHome;
+            if (Directory.Exists(copilotDir))
+            {
+                targets.Add("copilot");
+                if (WriteCopilotHooks(Path.Combine(copilotDir, "hooks", "agentpad.json"), HookCmd("copilot"), isWin))
+                {
+                    updated++;
+                }
+            }
+
+            // 6. MCP registration
             if (wireMcp)
             {
                 var claudeMcp = Path.Combine(home, ".claude.json");
@@ -347,6 +359,33 @@ namespace AgentPad.Core
             };
 
             return WriteJsonWithBackup(file, root);
+        }
+
+        /// <summary>
+        /// Copilot reads every file in ~/.copilot/hooks, so AgentPad owns a whole file there instead of merging into a
+        /// shared one. Claude-style event names make Copilot send Claude-style payloads (hook_event_name, session_id,
+        /// tool_name), which agent-status already understands.
+        /// </summary>
+        internal static readonly String[] CopilotEvents =
+        {
+            "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUseFailure", "Notification",
+            "SubagentStart", "SubagentStop", "Stop", "SessionEnd",
+        };
+
+        private static Boolean WriteCopilotHooks(String file, String cmd, Boolean isWin)
+        {
+            var hooks = new JsonObject();
+            foreach (var ev in CopilotEvents)
+            {
+                hooks[ev] = new JsonArray(new JsonObject
+                {
+                    ["type"] = "command",
+                    [isWin ? "powershell" : "bash"] = cmd,
+                    ["timeoutSec"] = 5,
+                });
+            }
+
+            return WriteJsonWithBackup(file, new JsonObject { ["version"] = 1, ["hooks"] = hooks });
         }
 
         private static Boolean MergeMcpConfig(String file, String binDir, Boolean isWin)
