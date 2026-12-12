@@ -16,17 +16,20 @@ Hooks wire up Claude Code, Codex CLI, Antigravity CLI (`agy`), Gemini CLI, and G
 
 | Key | Meaning |
 |---|---|
-| Blue light circling the edge, campfire | Working. Every tool call feeds the fire, and it dies back to embers when calls stop, so a tiny flame on a running agent usually means it stalled. Optional 0 to 100% progress bar underneath. |
-| Amber glow, George napping with z's | Waiting on you (permission prompt or question). George is my Scottish Straight; after 2 minutes the key turns red and he wakes up and waves. |
-| Question card + `A` through `G` keys | Multiple-choice prompt from MCP or `agentpad ask`. A green `REC` badge marks the recommended answer; key 9 lets you type in the terminal instead. |
+| Blue light circling the edge, campfire | Working. Shows `name` (or `detail`), optional `harness · model` and `task · step`, elapsed time (`18m`), campfire heat, and an optional 0 to 100% progress bar (`18m · 64%`). If `--open` is set (`↗`), pressing opens that URL, PR, or log file instead of a terminal. |
+| Amber glow, George napping with z's | Waiting on you (permission prompt or question) with exact wait time (`wait 4m`). George is my Scottish Straight; after 2 minutes the key turns red and he wakes up and waves. |
+| `2▸` / `3▸` pill with colored dots | Parent session with active sub-agents nested underneath (e.g. `└ 3 sub · 1 wait`). Tap a parent with multiple sub-agents to open a sub-agent view where Key 1 (top-left, `← back`) is the parent and Keys 2 to 9 show each child sub-agent and its live status. |
+| Question card + `A` through `G` keys | Multiple-choice prompt from MCP or `agentpad ask` (blocking or `--async` with optional `--default` on timeout). A green `REC` badge marks the recommended answer; key 9 lets you type in the terminal. Timed-out defaults leave a brief `EXPIRED` card showing the fallback picked. |
+| Bronze outline, clock icon | Stale (`stale 10m ago`). No heartbeat in `beats` for 10 minutes (or a custom `--ttl <seconds>` dead-man timer), catching hung jobs before you go looking for them. |
+| Pulsing red/amber `ALERT`, `tap to ack` | Sticky incident alert (`agentpad_alert` or `agentpad alert ... --sticky`). Stays on the pad past normal error expiry until you physically press the key, setting `acknowledged: true` for the agent to read. |
 | Green outline, checkmark, sparkles | Done, with the agent's last line underneath. Stays green for 45 seconds (`doneSeconds` in `config.json`), then clears so the key frees up. |
 | Red outline, smoke | Stopped with an error (rate limit, API error, or a failed `agentpad run`). |
-| `+3` on key 9 | More than 9 agents are active. Colored dots show the hidden ones' states; press key 9 to page through them. |
+| `+3` on key 9 | More than 9 top-level agents (or >8 child sub-agents in sub-agent view) are active. Colored dots show the hidden ones' states; press key 9 to page through them. |
 | App icon + color pill | Idle launchpad when no agents are active (or after pressing *Clear finished*): Claude, Antigravity, Codex, GitHub Copilot, Gemini, Cursor, VS Code, iTerm2 or Windows Terminal, and Terminal or PowerShell. |
 
 Agents keep their key once assigned, so the board doesn't reshuffle under your finger. If you pass 9 agents and a hidden one needs your input, it swaps in for the least urgent visible key.
 
-George likes it when the laptop gets warm running agents: while jobs are running and nothing needs your input, he randomly pops up across all nine keys to bat a bouncing ball of yarn, and whenever a running job finishes he bounds across all three buttons in that job's row with his Scottish Fold friend Willow (for example, across the middle row if the middle button finishes). When your Mac or PC sits idle for two minutes (`idleShows` on page 2 or in `config.json`), they also visit the pad on their own and snap right back to your keys the instant you touch the mouse or keyboard. Shows never start or stay up when an agent needs your input.
+George likes it when the laptop gets warm running agents: while jobs are running and nothing needs your input, he and his Scottish Fold friend Willow randomly visit across all nine keys—batting a bouncing ball of yarn, chasing a zipping red laser dot across the 3×3 grid, or playing peekaboo out of a cardboard box and upside-down from the top bezel—and whenever a running job finishes they bound across all three buttons in that job's row (for example, across the middle row if the middle button finishes). When your Mac or PC sits idle for two minutes (`idleShows` on page 2 or in `config.json`), they also curl up together in a 9-key cuddle nap or play across the pad on their own and snap right back to your keys the instant you touch the mouse or keyboard. Shows never start or stay up when an agent needs your input.
 
 ### Page 2: Controls and steering
 
@@ -43,6 +46,18 @@ Press **`>`** below the keypad to reach the second page of controls (included au
 | `MOTION` (`FPS` / `Calm`) | Steps keypad animation rate (`10`, `20`, `30`, `Calm` static `0 fps`, `6 fps`) and saves it to `config.json`. |
 | `SETUP` (`Hooks+MCP`) | One-tap setup or repair: backs up configs and wires hooks + MCP across Claude Code, Codex, Antigravity, Cursor, Gemini, and GitHub Copilot. |
 | `PREVIEW` / `WORKSPACE` | Plays a test show in the full profile, or exits back to your main layout when using the 1-button Workspace folder (holding any key for 0.5s also exits). |
+
+### Page 3: Model pools, quota gauges, pause, and graceful stop
+
+Press **`>`** once more to reach Page 3 (included in both **AgentPad Workspace** and `AgentPad-Keypad.lp5`). Everything on Page 3 saves to `~/.agentboard/mode.json` or `~/.agentboard/meters/` so orchestrating agents can check which model pools are open, whether dispatch is paused, and current quota/spend before starting work.
+
+| Control key | What it shows & does |
+|---|---|
+| `POOL` (`Claude`, `Codex`, `Antigravity`, `DeepSeek`) | Keys 1 to 4 cycle each model pool through **`ON`** (green), **`LOW`** (amber, conserve quota), and **`OFF`** (do not dispatch) in `mode.json`. Any matching meter (`claude-quota`, `codex-quota`, etc.) draws its live gauge bar straight inside that pool's key. |
+| `GAUGE 1` & `GAUGE 2` | Live quota or spend bars reported via `agentpad_meter` or `agentpad meter` (for example `aws-today $46/$200`), turning amber at `--warn` and red near `--max`. |
+| `DISPATCH` (`Active` / `Paused`) | Toggles `paused: true/false` in `mode.json` (and returned on every `agentpad_status` call) so agents hold before dispatching their next step or task. |
+| `GRACEFUL` (`Stop Agent`) | Stops the Dialpad-highlighted agent immediately, or arms a 10-second *"Tap Agent"* mode so tapping any running key sets `stop_requested: true` (`STOPPING`) without colliding with Workspace's 0.5s hold-to-exit gesture. |
+| `INCIDENTS` (`Ack Alerts`) | Shows how many unacknowledged sticky alerts are on the board and acknowledges all of them in one tap. |
 
 **Terminal switching caveats.** On macOS, pressing a key selects the exact tab in Terminal.app or iTerm2, since both expose tab TTYs to AppleScript. Ghostty, Warp, and VS Code's integrated terminal don't expose tab TTYs, so on macOS those show live status without switching tabs. On Windows, pressing a key brings the owning Windows Terminal, PowerShell, or editor window to the front, though Windows Terminal doesn't expose an API to switch its internal tabs from outside.
 
@@ -135,23 +150,33 @@ If you also have the MX Creative Dialpad, AgentPad adds actions under **Agent di
 - **Agent effort / Autonomy mode / Keypad calm** (horizontal roller): writes your preferred effort (`fast`, `balanced`, `deep`, `max`) or autonomy mode (`plan`, `careful`, `standard`, `autopilot`) to `~/.agentboard/mode.json` so agents can check it before starting work. Or bind the roller to keypad calm to dial motion down to 0 fps when you want a still desk.
 - **Accept recommended / Confirm choice** (corner buttons): one blind press accepts the `REC` answer on a prompt, or jumps to the longest-waiting agent when no question is up.
 
-## Answering agent questions (MCP and CLI)
+## Answering agent questions and tracking work (MCP and CLI)
 
-Running `bash scripts/install.sh --with-mcp` (or `claude mcp add agentpad -- ~/.agentboard/bin/agentpad mcp`, or `agentpad mcp-config`) registers a local stdio MCP server written in standard-library Python. It gives agents five tools:
+Running `bash scripts/install.sh --with-mcp` (or `claude mcp add agentpad -- ~/.agentboard/bin/agentpad mcp`, or `agentpad mcp-config`) registers a local stdio MCP server written in standard-library Python. Its MCP `initialize` response automatically sends keypad usage `instructions` (plus the `agentpad-harness` prompt and `agentpad://instructions` resource) so MCP-aware harnesses pick up the workflow automatically, and gives agents eight tools:
 
-- `agentpad_ask`: puts a 2 to 7 option question on the keypad, highlights `recommended` if given, and blocks until you press a key.
-- `agentpad_confirm`: puts `Approve` (`REC`) and `Reject` on keys 2 and 3 for quick sign-off.
-- `agentpad_status`: updates an agent or sub-agent key, including an optional 0 to 100 `progress` bar.
-- `agentpad_get_steering`: reads the Dialpad's `mode` and `effort` from `~/.agentboard/mode.json`.
-- `agentpad_list_agents`: returns active agent slots and queued questions.
+- `agentpad_ask`: puts a 2 to 7 option question on the keypad, highlights `recommended` if given, and blocks until you press a key—or returns an `id` immediately when `async: true` so the agent can keep working. Supports an optional `default` choice on timeout. Every answer carries `answered_by` (`"key"`, `"quick_reply"`, `"dialpad"`, `"terminal"`, or `"timeout"`) and `human` (`true` only on a physical keypad/dialpad press; no MCP tool can write human answers).
+- `agentpad_answer`: polls or waits on an async question `id`, returning `pending: true` or the resolved choice with `answered_by` and `human`.
+- `agentpad_confirm`: puts `Approve` (`REC`) and `Reject` on keys 2 and 3 for quick sign-off (`approved: true` requires `human: true`).
+- `agentpad_status`: updates an agent or sub-agent key with optional `name` (falls back to `detail`), `harness`, `model`, `task`, `step`, `parent_id`, `role`, `progress` (0 to 100), `ttl` (dead-man timer, default 10m), `open` (`http(s)://` URL or local log file opened on press), and `sticky`. Returns `{paused, stop_requested}` so agents can pause or stop gracefully between steps.
+- `agentpad_alert`: posts a sticky `red` or `amber` incident card that stays on the pad until you press the key, setting `acknowledged: true`.
+- `agentpad_meter`: updates or clears a quota or spend gauge (`name`, `value`, `max`, `warn`, `unit`) shown on Page 3.
+- `agentpad_get_steering`: reads `mode`, `effort`, `paused`, model `pools` (`claude`, `codex`, `agy`, `deepseek`: `on` | `low` | `off`), and active `meters`.
+- `agentpad_list_agents`: returns active sessions (with nested `subagents`, 10-minute/TTL `stale` state, `stop_requested`, and `acknowledged`), pending questions, meters, and steering.
 
 You can do the same from shell scripts, Makefiles, or custom hooks with `~/.agentboard/bin` on your `PATH`:
 
 ```bash
-agentpad working "migrating schema" --progress 60 --tool cursor
-CHOICE=$(agentpad ask "Session store?" "Redis" "Postgres" "Memory" --recommended 0)
-agentpad confirm "Deploy to staging?" && make deploy
-agentpad mode                                # prints {"mode":"standard","effort":"balanced"}
+agentpad working "scoring layout" --name "design-eval 5615" --harness codex --model gpt-6.2-sol \
+  --task 5615 --step design_eval --progress 60 --ttl 10m --open http://127.0.0.1:8765/tasks/5615
+QID=$(agentpad ask "Rollout mode?" "Canary" "Full" --recommended 0 --default 0 --timeout 15m --async)
+agentpad answer "$QID" --json                # includes answered_by ("key" vs "timeout") and human
+agentpad alert "main is broken (#5615)" --level red --sticky --open https://github.com/org/repo/actions
+agentpad meter claude-quota 82 --max 100 --warn 80
+agentpad meter aws-today 46 --max 200 --unit '$'
+agentpad mode --pool codex=low --pool deepseek=off
+agentpad check                                # JSON {paused, stop_requested} between steps
+agentpad list --json                          # JSON {agents, count, questions, meters, steering}
+agentpad instructions --harness codex         # print ready-to-paste AGENTS.md / system-prompt block
 agentpad run --name nightly --tool ci -- make test
 ```
 
@@ -182,8 +207,8 @@ Built-in launcher IDs: `claude`, `agy`, `codex`, `copilot`, `gemini`, `aider`, `
 Building the plugin yourself requires the [.NET 10 SDK](https://dotnet.microsoft.com/download):
 
 ```bash
-dotnet run --project tests/AgentPad.Tests     # 33 unit tests (core, renderer, prompts, controls, shows, bootstrap, perf)
-bash tests/hooks-test.sh                      # 47 hook, CLI, ask, MCP, install, and uninstall tests
+dotnet run --project tests/AgentPad.Tests     # 46 unit & adversarial tests (core, renderer, subagent view, prompts, pools, alerts, cat shows, perf)
+bash tests/hooks-test.sh                      # 68 hook, CLI, async ask, MCP, harness instructions, meter, alert, install, and uninstall tests
 dotnet build -c Release src/AgentPadPlugin    # builds and hot-reloads into Logi Plugin Service
 bash scripts/pack.sh                          # writes dist/AgentPad.lplug4 + .lp5 profiles + OS archives
 ```

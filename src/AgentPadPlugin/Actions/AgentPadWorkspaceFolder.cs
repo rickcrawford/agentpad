@@ -36,12 +36,13 @@ namespace Loupedeck.AgentPadPlugin
 
         public override Boolean Load()
         {
-            var list = new List<String>(18);
+            var list = new List<String>(27);
             for (var i = 0; i < Board.Keys; i++)
             {
                 list.Add(this.CreateCommandName(SlotParam(i)));
             }
 
+            // Page 2: Controls & steering
             list.Add(this.CreateCommandName("next_waiting"));
             list.Add(this.CreateCommandName("accept_rec"));
             list.Add(this.CreateCommandName("clear_done"));
@@ -51,6 +52,17 @@ namespace Loupedeck.AgentPadPlugin
             list.Add(this.CreateCommandName("cycle_motion"));
             list.Add(this.CreateCommandName("setup_hooks"));
             list.Add(this.CreateCommandName("exit"));
+
+            // Page 3: Model pools, quota/spend gauges, pause & graceful stop
+            list.Add(this.CreateCommandName("pool_claude"));
+            list.Add(this.CreateCommandName("pool_codex"));
+            list.Add(this.CreateCommandName("pool_agy"));
+            list.Add(this.CreateCommandName("pool_deepseek"));
+            list.Add(this.CreateCommandName("meter_1"));
+            list.Add(this.CreateCommandName("meter_2"));
+            list.Add(this.CreateCommandName("toggle_pause"));
+            list.Add(this.CreateCommandName("stop_agent"));
+            list.Add(this.CreateCommandName("ack_alerts"));
             this._actions = list.ToArray();
 
             this._onKeyChanged = key =>
@@ -69,6 +81,7 @@ namespace Loupedeck.AgentPadPlugin
                     {
                         this.CommandImageChanged("next_waiting");
                         this.CommandImageChanged("clear_done");
+                        this.CommandImageChanged("ack_alerts");
                     }
                 }
             };
@@ -78,6 +91,7 @@ namespace Loupedeck.AgentPadPlugin
                 {
                     this.CommandImageChanged("next_waiting");
                     this.CommandImageChanged("accept_rec");
+                    this.CommandImageChanged("ack_alerts");
                 }
             };
             this._onSteeringChanged = () =>
@@ -90,6 +104,15 @@ namespace Loupedeck.AgentPadPlugin
                     this.CommandImageChanged("cycle_motion");
                     this.CommandImageChanged("clear_done");
                     this.CommandImageChanged("accept_rec");
+                    this.CommandImageChanged("pool_claude");
+                    this.CommandImageChanged("pool_codex");
+                    this.CommandImageChanged("pool_agy");
+                    this.CommandImageChanged("pool_deepseek");
+                    this.CommandImageChanged("meter_1");
+                    this.CommandImageChanged("meter_2");
+                    this.CommandImageChanged("toggle_pause");
+                    this.CommandImageChanged("stop_agent");
+                    this.CommandImageChanged("ack_alerts");
                 }
             };
             this._onSetupCompleted = () =>
@@ -233,8 +256,21 @@ namespace Loupedeck.AgentPadPlugin
                 "setup_hooks" => FaceDrawer.Control(imageSize, ControlDeck.SetupHooks(PluginProvisioner.LastSetupTargetCount)),
                 "show_giant" => FaceDrawer.Control(imageSize, ControlDeck.ShowPreview("giant")),
                 "show_parade" => FaceDrawer.Control(imageSize, ControlDeck.ShowPreview("parade")),
+                "show_laser" => FaceDrawer.Control(imageSize, ControlDeck.ShowPreview("laser")),
+                "show_cuddle" => FaceDrawer.Control(imageSize, ControlDeck.ShowPreview("cuddle")),
+                "show_peekaboo" => FaceDrawer.Control(imageSize, ControlDeck.ShowPreview("peekaboo")),
+                "show_star" => FaceDrawer.Control(imageSize, ControlDeck.ShowPreview("star")),
                 "show_confetti" => FaceDrawer.Control(imageSize, ControlDeck.ShowPreview("confetti")),
                 "exit" => FaceDrawer.Control(imageSize, ControlDeck.ExitWorkspace()),
+                "pool_claude" => FaceDrawer.Control(imageSize, ControlDeck.ModelPool("claude", st.GetPool("claude"), AgentPadPlugin.Hub.GetPoolMeter("claude"))),
+                "pool_codex" => FaceDrawer.Control(imageSize, ControlDeck.ModelPool("codex", st.GetPool("codex"), AgentPadPlugin.Hub.GetPoolMeter("codex"))),
+                "pool_agy" => FaceDrawer.Control(imageSize, ControlDeck.ModelPool("agy", st.GetPool("agy"), AgentPadPlugin.Hub.GetPoolMeter("agy"))),
+                "pool_deepseek" => FaceDrawer.Control(imageSize, ControlDeck.ModelPool("deepseek", st.GetPool("deepseek"), AgentPadPlugin.Hub.GetPoolMeter("deepseek"))),
+                "meter_1" => FaceDrawer.Control(imageSize, ControlDeck.Meter(AgentPadPlugin.Hub.GetGeneralMeter(0), 1)),
+                "meter_2" => FaceDrawer.Control(imageSize, ControlDeck.Meter(AgentPadPlugin.Hub.GetGeneralMeter(1), 2)),
+                "toggle_pause" => FaceDrawer.Control(imageSize, ControlDeck.PauseDispatch(st.Paused)),
+                "stop_agent" => FaceDrawer.Control(imageSize, ControlDeck.StopAgent(AgentPadPlugin.Hub.IsStopArmed, AgentPadPlugin.Hub.SelectedAgentTitle)),
+                "ack_alerts" => FaceDrawer.Control(imageSize, ControlDeck.AckAlerts(sum.Alerts)),
                 _ => FaceDrawer.Draw(KeyFace.Render(Tile.Empty, w, h, 0), w, h),
             };
         }
@@ -338,8 +374,45 @@ namespace Loupedeck.AgentPadPlugin
                 case "show_parade":
                     AgentPadPlugin.Hub.PlayShow(ShowKind.CatParade);
                     break;
+                case "show_laser":
+                    AgentPadPlugin.Hub.PlayShow(ShowKind.LaserChase);
+                    break;
+                case "show_cuddle":
+                    AgentPadPlugin.Hub.PlayShow(ShowKind.CatNapPile);
+                    break;
+                case "show_peekaboo":
+                    AgentPadPlugin.Hub.PlayShow(ShowKind.Peekaboo);
+                    break;
+                case "show_star":
+                    AgentPadPlugin.Hub.PlayShow(ShowKind.ShootingStar);
+                    break;
                 case "show_confetti":
                     AgentPadPlugin.Hub.PlayShow(ShowKind.Confetti);
+                    break;
+                case "pool_claude":
+                    AgentPadPlugin.Hub.StepPool("claude", 1);
+                    break;
+                case "pool_codex":
+                    AgentPadPlugin.Hub.StepPool("codex", 1);
+                    break;
+                case "pool_agy":
+                    AgentPadPlugin.Hub.StepPool("agy", 1);
+                    break;
+                case "pool_deepseek":
+                    AgentPadPlugin.Hub.StepPool("deepseek", 1);
+                    break;
+                case "meter_1":
+                case "meter_2":
+                    AgentPadPlugin.Hub.Refresh();
+                    break;
+                case "toggle_pause":
+                    AgentPadPlugin.Hub.TogglePause();
+                    break;
+                case "stop_agent":
+                    AgentPadPlugin.Hub.ArmOrRequestStop();
+                    break;
+                case "ack_alerts":
+                    AgentPadPlugin.Hub.AcknowledgeAllAlerts();
                     break;
                 case "exit":
                     lock (this._btnGate)

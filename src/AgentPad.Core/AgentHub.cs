@@ -17,7 +17,8 @@ namespace AgentPad.Core
         Int32 Done,
         Boolean HasQuestion,
         String ActiveLabel,
-        Int32 Clearable = 0);
+        Int32 Clearable = 0,
+        Int32 Alerts = 0);
 
     /// <summary>
     /// Owns the live state: watches the status and question folders, keeps the board, prompt deck,
@@ -30,6 +31,7 @@ namespace AgentPad.Core
         private readonly SlotStore _store;
         private readonly PromptStore _prompts;
         private readonly SteeringStore _steering;
+        private readonly MeterStore _meters;
         private readonly Board _board = new();
         private readonly Choreographer _choreographer = new();
         private readonly Boolean[] _animated = new Boolean[Board.Keys];
@@ -46,6 +48,8 @@ namespace AgentPad.Core
         private Int32 _refreshPeriodMs = 1000;
         private FileSystemWatcher _watcher;
         private FileSystemWatcher _promptWatcher;
+        private FileSystemWatcher _meterWatcher;
+        private FileSystemWatcher _modeWatcher;
         private FileSystemWatcher _configWatcher;
         private Int32 _pendingRefresh;
         private Int32 _inRefresh;
@@ -55,6 +59,9 @@ namespace AgentPad.Core
         private Int32 _selectedOption = -1;
         private Int32 _selectedKey = -1;
         private Double _selectedUntil;
+        private Boolean _stopArmed;
+        private Double _stopArmedUntil;
+        private List<MeterRecord> _currentMeters = new();
         private Int64 _scrubFocusSeq;
         private WorkspaceSummary _summary;
 
@@ -64,7 +71,8 @@ namespace AgentPad.Core
             PromptStore prompts = null,
             SteeringStore steering = null,
             Func<Double> idleSeconds = null,
-            PadSettings settings = null)
+            PadSettings settings = null,
+            MeterStore meters = null)
         {
             this._store = store ?? new SlotStore(SlotStore.DefaultDir);
             this._rootDir = Path.GetDirectoryName(this._store.Directory);
@@ -72,6 +80,7 @@ namespace AgentPad.Core
             this._idleSeconds = idleSeconds ?? SystemIdle.GetIdleSeconds;
             this._prompts = prompts ?? new PromptStore(this._rootDir, () => (Int64)this._clock());
             this._steering = steering ?? new SteeringStore(this._rootDir);
+            this._meters = meters ?? new MeterStore(this._rootDir, () => (Int64)this._clock());
             this.Settings = settings ?? PadSettings.Load(this._rootDir);
             this._store.DoneSeconds = this.Settings.DoneSeconds;
             this._launchers = this.Settings.Launchpad ? Launchpad.Resolve(this.Settings.Launchers) : null;
@@ -117,12 +126,142 @@ namespace AgentPad.Core
             }
         }
 
+        public Boolean IsSubagentViewOpen
+        {
+            get
+            {
+                lock (this._gate)
+                {
+                    return this._board.IsInSubagentView;
+                }
+            }
+        }
+
+        public String FocusedParentKey
+        {
+            get
+            {
+                lock (this._gate)
+                {
+                    return this._board.FocusedParentKey;
+                }
+            }
+        }
+
+        public Tile GetTile(Int32 key)
+        {
+            lock (this._gate)
+            {
+                return key >= 0 && key < Board.Keys ? this._board.Tiles[key] : Tile.Empty;
+            }
+        }
+
+        public Boolean IsStopArmed
+        {
+            get
+            {
+                lock (this._gate)
+                {
+                    return this._stopArmed && this._clock() < this._stopArmedUntil;
+                }
+            }
+        }
+
+        public String SelectedAgentTitle
+        {
+            get
+            {
+                lock (this._gate)
+                {
+                    var now = this._clock();
+                    if (this._selectedKey >= 0 && this._selectedKey < Board.Keys && now < this._selectedUntil)
+                    {
+                        var t = this._board.Tiles[this._selectedKey];
+                        if (t.Kind == TileKind.Agent && t.Agent != null)
+                        {
+                            return t.Agent.Title;
+                        }
+                    }
+
+                    return "";
+                }
+            }
+        }
+
+        public IReadOnlyList<MeterRecord> CurrentMeters
+        {
+            get
+            {
+                lock (this._gate)
+                {
+                    return this._currentMeters.ToArray();
+                }
+            }
+        }
+
+        public MeterRecord GetPoolMeter(String pool)
+        {
+            if (String.IsNullOrEmpty(pool))
+            {
+                return null;
+            }
+
+            lock (this._gate)
+            {
+                return this._currentMeters.FirstOrDefault(m => MatchesPool(m.Name, pool));
+            }
+        }
+
+        public MeterRecord GetGeneralMeter(Int32 slotIndex)
+        {
+            if (slotIndex < 0)
+            {
+                return null;
+            }
+
+            lock (this._gate)
+            {
+                var nonPool = this._currentMeters
+                    .Where(m => !SteeringState.KnownPools.Any(p => MatchesPool(m.Name, p)))
+                    .ToList();
+                if (slotIndex < nonPool.Count)
+                {
+                    return nonPool[slotIndex];
+                }
+
+                var rem = slotIndex - nonPool.Count;
+                var poolMeters = this._currentMeters
+                    .Where(m => SteeringState.KnownPools.Any(p => MatchesPool(m.Name, p)))
+                    .ToList();
+                return rem >= 0 && rem < poolMeters.Count ? poolMeters[rem] : null;
+            }
+        }
+
+        private static Boolean MatchesPool(String meterName, String pool)
+        {
+            if (String.IsNullOrEmpty(meterName) || String.IsNullOrEmpty(pool))
+            {
+                return false;
+            }
+
+            if (pool.Equals("agy", StringComparison.OrdinalIgnoreCase) && meterName.StartsWith("antigravity", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            return meterName.Equals(pool, StringComparison.OrdinalIgnoreCase)
+                || meterName.StartsWith(pool + "-", StringComparison.OrdinalIgnoreCase)
+                || meterName.StartsWith(pool + "_", StringComparison.OrdinalIgnoreCase)
+                || meterName.StartsWith(pool + ".", StringComparison.OrdinalIgnoreCase);
+        }
+
         public void Start()
         {
             this.Stop();
             Directory.CreateDirectory(this._store.Directory);
             Directory.CreateDirectory(this._prompts.QuestionsDir);
             Directory.CreateDirectory(this._prompts.AnswersDir);
+            Directory.CreateDirectory(this._meters.MetersDir);
             lock (this._gate)
             {
                 Array.Clear(this._signatures, 0, Board.Keys);
@@ -138,6 +277,8 @@ namespace AgentPad.Core
 
             this._watcher = TryWatch(this._store.Directory);
             this._promptWatcher = TryWatch(this._prompts.QuestionsDir);
+            this._meterWatcher = TryWatch(this._meters.MetersDir);
+            this._modeWatcher = this.TryWatchMode();
             this._configWatcher = this.TryWatchConfig();
         }
 
@@ -227,8 +368,37 @@ namespace AgentPad.Core
             this._watcher = null;
             this._promptWatcher?.Dispose();
             this._promptWatcher = null;
+            this._meterWatcher?.Dispose();
+            this._meterWatcher = null;
+            this._modeWatcher?.Dispose();
+            this._modeWatcher = null;
             this._configWatcher?.Dispose();
             this._configWatcher = null;
+        }
+
+        private FileSystemWatcher TryWatchMode()
+        {
+            try
+            {
+                if (String.IsNullOrEmpty(this._rootDir) || !Directory.Exists(this._rootDir))
+                {
+                    return null;
+                }
+
+                var w = new FileSystemWatcher(this._rootDir, "mode.json")
+                {
+                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite,
+                    EnableRaisingEvents = true,
+                };
+                w.Changed += (_, _) => this.SteeringChanged?.Invoke();
+                w.Created += (_, _) => this.SteeringChanged?.Invoke();
+                w.Renamed += (_, _) => this.SteeringChanged?.Invoke();
+                return w;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
         }
 
         private FileSystemWatcher TryWatchConfig()
@@ -306,13 +476,28 @@ namespace AgentPad.Core
         {
             Int32 waiting;
             var summaryChanged = false;
-            var dirty = new Boolean[Board.Keys];
+            var metersChanged = false;
+            Span<Boolean> dirty = stackalloc Boolean[Board.Keys];
             lock (this._gate)
             {
                 var now = this._clock();
+                if (this._stopArmed && now >= this._stopArmedUntil)
+                {
+                    this._stopArmed = false;
+                    metersChanged = true;
+                }
+
+                var freshMeters = this._meters.Load();
+                if (!MetersEqual(this._currentMeters, freshMeters))
+                {
+                    this._currentMeters = freshMeters;
+                    metersChanged = true;
+                }
+
                 var records = this._store.Load();
                 var questions = this._prompts.Load();
                 var activeQ = questions.FirstOrDefault();
+                var expiredNotice = activeQ == null ? this._prompts.GetActiveExpiredNotice((Int64)now) : null;
 
                 if (activeQ != null)
                 {
@@ -333,7 +518,7 @@ namespace AgentPad.Core
                 }
 
                 var selKey = activeQ != null ? this._selectedOption : (now < this._selectedUntil ? this._selectedKey : -1);
-                this._board.Update(records, (Int64)now, this._launchers, activeQ, selKey);
+                this._board.Update(records, (Int64)now, this._launchers, activeQ, selKey, expiredNotice);
 
                 if (this.Settings.Shows && activeQ == null)
                 {
@@ -380,29 +565,75 @@ namespace AgentPad.Core
                     this._refreshTimer.Change(targetRefreshMs, targetRefreshMs);
                 }
 
-                var waitingRecords = records.Where(r => r.State == AgentState.NeedsYou).ToList();
-                var runningRecords = records.Where(r => r.State == AgentState.Running).ToList();
-                var doneCount = records.Count(r => r.State == AgentState.Done);
-                var clearableCount = records.Count(r => r.State == AgentState.Done || r.State == AgentState.Idle || r.State == AgentState.Error);
-                var urgentWaiting = waitingRecords.Any(r => (now - r.Since) > KeyFace.EscalateAfterSeconds);
-                waiting = waitingRecords.Count + questions.Count;
+                var waitingCount = 0;
+                var runningCount = 0;
+                var doneCount = 0;
+                var alertCount = 0;
+                var clearableCount = 0;
+                var urgentWaiting = false;
+                String singleWaitingTitle = null;
+                String singleRunningTitle = null;
+                for (var i = 0; i < records.Count; i++)
+                {
+                    var r = records[i];
+                    if (r.IsUnacknowledgedAlert)
+                    {
+                        alertCount++;
+                        urgentWaiting = true;
+                    }
+                    else if (r.State == AgentState.Done || r.State == AgentState.Idle || r.State == AgentState.Error)
+                    {
+                        clearableCount++;
+                    }
+
+                    switch (r.State)
+                    {
+                        case AgentState.NeedsYou:
+                            waitingCount++;
+                            if (waitingCount == 1)
+                            {
+                                singleWaitingTitle = r.Title;
+                            }
+
+                            if ((now - r.Since) > KeyFace.EscalateAfterSeconds)
+                            {
+                                urgentWaiting = true;
+                            }
+
+                            break;
+                        case AgentState.Running:
+                            runningCount++;
+                            if (runningCount == 1)
+                            {
+                                singleRunningTitle = r.Title;
+                            }
+
+                            break;
+                        case AgentState.Done:
+                            doneCount++;
+                            break;
+                    }
+                }
+
+                waiting = waitingCount + questions.Count + alertCount;
 
                 var activeLabel = activeQ != null
                     ? (activeQ.Project.Length > 0 ? activeQ.Project : "question")
-                    : waitingRecords.Count == 1
-                        ? waitingRecords[0].Title
-                        : runningRecords.Count == 1
-                            ? runningRecords[0].Title
+                    : waitingCount == 1
+                        ? (singleWaitingTitle ?? "")
+                        : runningCount == 1
+                            ? (singleRunningTitle ?? "")
                             : "";
 
                 var nextSummary = new WorkspaceSummary(
-                    runningRecords.Count,
+                    runningCount,
                     waiting,
                     urgentWaiting,
                     doneCount,
                     activeQ != null,
                     activeLabel,
-                    clearableCount);
+                    clearableCount,
+                    alertCount);
 
                 if (!nextSummary.Equals(this._summary))
                 {
@@ -422,6 +653,11 @@ namespace AgentPad.Core
                 this.SummaryChanged?.Invoke();
             }
 
+            if (metersChanged)
+            {
+                this.SteeringChanged?.Invoke();
+            }
+
             for (var i = 0; i < Board.Keys; i++)
             {
                 if (dirty[i])
@@ -431,14 +667,52 @@ namespace AgentPad.Core
             }
         }
 
+        private static Boolean MetersEqual(List<MeterRecord> a, List<MeterRecord> b)
+        {
+            if (a.Count != b.Count)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < a.Count; i++)
+            {
+                if (!String.Equals(a[i].Key, b[i].Key, StringComparison.Ordinal)
+                    || Math.Abs(a[i].Value - b[i].Value) > 0.001
+                    || Math.Abs(a[i].Max - b[i].Max) > 0.001
+                    || Math.Abs(a[i].Warn - b[i].Warn) > 0.001
+                    || !String.Equals(a[i].Unit, b[i].Unit, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static Boolean HasUrgentSubagent(AgentRecord a)
+        {
+            for (var i = 0; i < a.Subagents.Count; i++)
+            {
+                var s = a.Subagents[i];
+                if (s.State == AgentState.NeedsYou || s.IsUnacknowledgedAlert)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         private static Boolean IsTileAnimated(Tile tile, Double now) => tile.Kind switch
         {
             TileKind.QuestionHeader => true,
-            TileKind.Overflow => tile.Hidden.Any(r => r.State == AgentState.NeedsYou),
-            TileKind.Agent => tile.Agent.State == AgentState.Running
-                || tile.Agent.State == AgentState.NeedsYou
-                || tile.Agent.State == AgentState.Error
-                || (tile.Agent.State == AgentState.Done && Math.Max(0, now - tile.Agent.Since) < 1.6),
+            TileKind.Overflow => tile.Hidden.Any(r => r.State == AgentState.NeedsYou || r.IsUnacknowledgedAlert),
+            TileKind.Agent => tile.Agent.IsUnacknowledgedAlert
+                || (!tile.Agent.IsStale(now) && tile.Agent.State == AgentState.Running)
+                || (!tile.Agent.IsStale(now) && tile.Agent.State == AgentState.NeedsYou)
+                || (!tile.Agent.Sticky && tile.Agent.State == AgentState.Error)
+                || (tile.Agent.State == AgentState.Done && Math.Max(0, now - tile.Agent.Since) < 1.6)
+                || (!tile.IsSubagentViewParent && HasUrgentSubagent(tile.Agent)),
             _ => false,
         };
 
@@ -459,6 +733,8 @@ namespace AgentPad.Core
                     return $"QO:{tile.Question.Id}:{tile.OptionIndex}:{tile.Selected}";
                 case TileKind.QuestionTerminal:
                     return $"QT:{tile.Question.Id}";
+                case TileKind.ExpiredNotice:
+                    return $"EXP:{tile.ExpiredNotice?.Id}:{tile.ExpiredNotice?.ChosenOption}";
                 case TileKind.Overflow:
                 {
                     var waiting = tile.Hidden.Any(r => r.State == AgentState.NeedsYou);
@@ -470,11 +746,30 @@ namespace AgentPad.Core
                 case TileKind.Agent:
                 {
                     var a = tile.Agent;
+                    var stale = a.IsStale(now);
                     var inState = Math.Max(0, now - a.Since);
-                    var fast = a.State == AgentState.Running || a.State == AgentState.NeedsYou || a.State == AgentState.Error
-                               || (a.State == AgentState.Done && inState < 2.0);
+                    var fast = a.IsUnacknowledgedAlert
+                               || (!stale && (a.State == AgentState.Running || a.State == AgentState.NeedsYou))
+                               || (!a.Sticky && a.State == AgentState.Error)
+                               || (a.State == AgentState.Done && inState < 2.0)
+                               || (!tile.IsSubagentViewParent && HasUrgentSubagent(a));
                     var bucket = fast ? (Int64)now : (Int64)(inState / 15.0);
-                    return $"A:{a.Key}:{(Int32)a.State}:{a.Tool}:{a.Title}:{a.Detail}:{a.Event}:{a.Progress}:{a.Beats.Count}:{tile.Selected}:{bucket}";
+                    var flags = (stale ? 1 : 0)
+                              | (a.Sticky ? 2 : 0)
+                              | (a.Acknowledged ? 4 : 0)
+                              | (a.StopRequested ? 8 : 0)
+                              | (tile.Selected ? 16 : 0)
+                              | (tile.IsSubagentViewParent ? 32 : 0)
+                              | (!String.IsNullOrEmpty(a.OpenTarget) ? 64 : 0);
+                    if (a.Subagents.Count == 0 && a.WhoLabel.Length == 0 && a.TaskStepLabel.Length == 0 && a.AlertLevel.Length == 0)
+                    {
+                        return $"A:{a.Key}:{(Int32)a.State}:{flags}:{a.EffectiveTool}:{a.Title}:{a.Detail}:{a.Event}:{a.Progress}:{a.Beats.Count}:{bucket}";
+                    }
+
+                    var subSig = a.Subagents.Count == 0
+                        ? ""
+                        : String.Join(",", a.Subagents.Select(s => $"{s.Key}:{(Int32)s.State}:{s.IsStale(now)}:{s.EffectiveRole}"));
+                    return $"A:{a.Key}:{(Int32)a.State}:{flags}:{a.AlertLevel}:{a.OpenTarget}:{a.EffectiveTool}:{a.Title}:{a.WhoLabel}:{a.TaskStepLabel}:{a.Detail}:{a.Event}:{a.Progress}:{a.Beats.Count}:{subSig}:{bucket}";
                 }
 
                 default:
@@ -634,22 +929,91 @@ namespace AgentPad.Core
         public void Press(Int32 key)
         {
             Tile tile;
+            Tile parentHeaderTile = null;
+            var switchedSubagentView = false;
+            var stopTriggered = false;
+            var alertAcked = false;
+            Int64 nowTs;
             lock (this._gate)
             {
+                var now = this._clock();
+                nowTs = (Int64)now;
                 tile = this._board.Tiles[key];
                 if (tile.Kind == TileKind.Overflow)
                 {
-                    this._board.NextPage((Int64)this._clock());
+                    this._board.NextPage(nowTs);
+                }
+                else if (tile.Kind == TileKind.Agent && tile.Agent != null)
+                {
+                    if (this._stopArmed && now < this._stopArmedUntil)
+                    {
+                        this._stopArmed = false;
+                        stopTriggered = true;
+                    }
+                    else if (tile.Agent.IsUnacknowledgedAlert)
+                    {
+                        alertAcked = true;
+                    }
+                    else if (tile.IsSubagentViewParent)
+                    {
+                        this._board.CloseSubagentView();
+                        switchedSubagentView = true;
+                    }
+                    else if (!this._board.IsInSubagentView && Board.HasMultipleRunningSubagents(tile.Agent))
+                    {
+                        this._board.OpenSubagentView(tile.Agent.Key);
+                        switchedSubagentView = true;
+                    }
+                    else if (this._board.IsInSubagentView && this._board.Tiles[0].IsSubagentViewParent)
+                    {
+                        parentHeaderTile = this._board.Tiles[0];
+                    }
                 }
             }
 
             switch (tile.Kind)
             {
+                case TileKind.ExpiredNotice:
+                    this._prompts.DismissExpiredNotice();
+                    this.Refresh();
+                    break;
                 case TileKind.Overflow:
                     this.Refresh();
                     break;
                 case TileKind.Agent:
-                    Focus(tile.Agent);
+                    if (stopTriggered)
+                    {
+                        this._store.SetStopRequested(tile.Agent.Key, nowTs);
+                        this.Refresh();
+                        this.SteeringChanged?.Invoke();
+                    }
+                    else if (alertAcked)
+                    {
+                        this._store.AcknowledgeAlert(tile.Agent.Key, nowTs, "key");
+                        this.Refresh();
+                        this.SteeringChanged?.Invoke();
+                        ActivateAgentTarget(tile.Agent);
+                    }
+                    else if (switchedSubagentView)
+                    {
+                        this.Refresh();
+                    }
+                    else
+                    {
+                        var target = tile.Agent;
+                        if (String.IsNullOrEmpty(target.OpenTarget) && String.IsNullOrEmpty(target.Tty) && target.Pid <= 0 && parentHeaderTile?.Agent != null)
+                        {
+                            target = parentHeaderTile.Agent;
+                        }
+                        else if (!target.IsSubagent && target.Subagents.Count == 1 && target.Subagents[0].State == AgentState.NeedsYou
+                                 && (!String.IsNullOrEmpty(target.Subagents[0].OpenTarget) || !String.IsNullOrEmpty(target.Subagents[0].Tty) || target.Subagents[0].Pid > 0))
+                        {
+                            target = target.Subagents[0];
+                        }
+
+                        ActivateAgentTarget(target);
+                    }
+
                     break;
                 case TileKind.Launcher:
                 {
@@ -808,6 +1172,96 @@ namespace AgentPad.Core
             return st;
         }
 
+        public SteeringState StepPool(String pool, Int32 delta = 1)
+        {
+            var st = this._steering.StepPool(pool, delta);
+            this.SteeringChanged?.Invoke();
+            return st;
+        }
+
+        public SteeringState TogglePause()
+        {
+            var st = this._steering.TogglePaused();
+            this.SteeringChanged?.Invoke();
+            return st;
+        }
+
+        /// <summary>Long-press on a direct agent slot key sets <c>stop_requested = true</c> on that agent.</summary>
+        public Boolean RequestStopOnKey(Int32 key)
+        {
+            String agentKey = null;
+            Int64 nowTs;
+            lock (this._gate)
+            {
+                nowTs = (Int64)this._clock();
+                if (key >= 0 && key < Board.Keys && this._board.Tiles[key].Kind == TileKind.Agent && this._board.Tiles[key].Agent != null)
+                {
+                    agentKey = this._board.Tiles[key].Agent.Key;
+                }
+            }
+
+            if (String.IsNullOrEmpty(agentKey) || !this._store.SetStopRequested(agentKey, nowTs))
+            {
+                return false;
+            }
+
+            this.Refresh();
+            this.SteeringChanged?.Invoke();
+            return true;
+        }
+
+        /// <summary>
+        /// Page 3 graceful stop control: stops the Dialpad-selected agent immediately if one is highlighted,
+        /// otherwise arms a 10-second "tap an agent key to request stop" mode.
+        /// </summary>
+        public Boolean ArmOrRequestStop()
+        {
+            String immediateKey = null;
+            Int64 nowTs;
+            lock (this._gate)
+            {
+                var now = this._clock();
+                nowTs = (Int64)now;
+                if (this._selectedKey >= 0 && this._selectedKey < Board.Keys && now < this._selectedUntil)
+                {
+                    var t = this._board.Tiles[this._selectedKey];
+                    if (t.Kind == TileKind.Agent && t.Agent != null)
+                    {
+                        immediateKey = t.Agent.Key;
+                        this._selectedUntil = 0;
+                    }
+                }
+
+                if (immediateKey == null)
+                {
+                    this._stopArmed = !(this._stopArmed && now < this._stopArmedUntil);
+                    this._stopArmedUntil = this._stopArmed ? now + 10.0 : 0;
+                }
+            }
+
+            if (immediateKey != null)
+            {
+                this._store.SetStopRequested(immediateKey, nowTs);
+            }
+
+            this.Refresh();
+            this.SteeringChanged?.Invoke();
+            return immediateKey != null || this.IsStopArmed;
+        }
+
+        public Int32 AcknowledgeAllAlerts()
+        {
+            Int32 count;
+            lock (this._gate)
+            {
+                count = this._store.AcknowledgeAllAlerts((Int64)this._clock(), "key");
+            }
+
+            this.Refresh();
+            this.SteeringChanged?.Invoke();
+            return count;
+        }
+
         /// <summary>Live calm/motion dimmer roller for the keypad (0 = calm static, 4, 6, 10, 15 fps).</summary>
         public String StepCalmFps(Int32 delta)
         {
@@ -931,7 +1385,7 @@ namespace AgentPad.Core
             {
                 foreach (var r in this._store.Load())
                 {
-                    if (r.State == AgentState.Done || r.State == AgentState.Idle || r.State == AgentState.Error)
+                    if (!r.IsUnacknowledgedAlert && (r.State == AgentState.Done || r.State == AgentState.Idle || r.State == AgentState.Error))
                     {
                         this._store.Delete(r.Key);
                         n++;
@@ -952,6 +1406,23 @@ namespace AgentPad.Core
             }
 
             this.Refresh();
+        }
+
+        private static void ActivateAgentTarget(AgentRecord a)
+        {
+            if (a == null)
+            {
+                return;
+            }
+
+            var open = a.OpenTarget;
+            if (!String.IsNullOrEmpty(open) && TerminalFocus.IsSafeOpenTarget(open))
+            {
+                Task.Run(() => TerminalFocus.OpenTarget(open));
+                return;
+            }
+
+            Focus(a);
         }
 
         private static void Focus(AgentRecord a)

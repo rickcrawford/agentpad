@@ -10,6 +10,9 @@ namespace AgentPad.Core
         CatParade,
         ShootingStar,
         Confetti,
+        LaserChase,
+        CatNapPile,
+        Peekaboo,
     }
 
     public sealed record Show(ShowKind Kind, Double Start, Double Duration, Int32 Seed, Int32[] Rows = null)
@@ -68,12 +71,31 @@ namespace AgentPad.Core
         public static readonly Double MinGap = RunningMinGap;
         public static readonly Double MaxGap = RunningMaxGap;
 
+        private static readonly ShowKind[] RunningCatRotation =
+        {
+            ShowKind.LaserChase,
+            ShowKind.Peekaboo,
+            ShowKind.GiantCat,
+        };
+
+        private static readonly ShowKind[] IdleCatRotation =
+        {
+            ShowKind.CatNapPile,
+            ShowKind.LaserChase,
+            ShowKind.Peekaboo,
+            ShowKind.CatParade,
+            ShowKind.GiantCat,
+        };
+
         private readonly Random _rng;
         private readonly HashSet<String> _prevRunningKeys = new(StringComparer.Ordinal);
+        private readonly List<AgentRecord> _scratchAgents = new(16);
         private Boolean _primed;
         private Boolean _currentIsIdleShow;
         private Double _nextRunningShowAt;
         private Double _nextIdleShowAt;
+        private Int32 _runningShowCount;
+        private Int32 _idleShowCount;
 
         public Choreographer(Int32 seed = 0) => this._rng = seed == 0 ? new Random() : new Random(seed);
 
@@ -86,6 +108,9 @@ namespace AgentPad.Core
             ShowKind.GiantCat => 7.2,
             ShowKind.CatParade => Math.Max(1, rowCount) * ShowRenderer.ParadeRowSeconds,
             ShowKind.ShootingStar => 2.8,
+            ShowKind.LaserChase => 5.8,
+            ShowKind.CatNapPile => 7.6,
+            ShowKind.Peekaboo => 5.4,
             _ => 4.2,
         };
 
@@ -102,8 +127,9 @@ namespace AgentPad.Core
                 this._currentIsIdleShow = false;
             }
 
-            var agents = new List<AgentRecord>();
-            var finishedRowSet = new SortedSet<Int32>();
+            var agents = this._scratchAgents;
+            agents.Clear();
+            var finishedRowMask = 0;
             for (var i = 0; i < tiles.Count; i++)
             {
                 var tile = tiles[i];
@@ -116,13 +142,14 @@ namespace AgentPad.Core
                         && this._prevRunningKeys.Contains(tile.Agent.Key)
                         && i >= 0 && i <= 8)
                     {
-                        finishedRowSet.Add(i / 3);
+                        finishedRowMask |= 1 << (i / 3);
                     }
                 }
                 else if (tile.Kind == TileKind.Overflow && tile.Hidden != null)
                 {
-                    foreach (var hidden in tile.Hidden)
+                    for (var hi = 0; hi < tile.Hidden.Count; hi++)
                     {
+                        var hidden = tile.Hidden[hi];
                         if (hidden == null)
                         {
                             continue;
@@ -135,21 +162,29 @@ namespace AgentPad.Core
                             && this._prevRunningKeys.Contains(hidden.Key)
                             && i >= 0 && i <= 8)
                         {
-                            finishedRowSet.Add(i / 3);
+                            finishedRowMask |= 1 << (i / 3);
                         }
                     }
                 }
             }
 
-            var anyWaiting = agents.Any(a => a.State == AgentState.NeedsYou);
-            var runningAgents = agents.Where(a => a.State == AgentState.Running).ToList();
-
+            var anyWaiting = false;
+            var runningCount = 0;
             this._prevRunningKeys.Clear();
-            foreach (var r in runningAgents)
+            for (var i = 0; i < agents.Count; i++)
             {
-                if (!String.IsNullOrEmpty(r.Key))
+                var a = agents[i];
+                if (a.State == AgentState.NeedsYou)
                 {
-                    this._prevRunningKeys.Add(r.Key);
+                    anyWaiting = true;
+                }
+                else if (a.State == AgentState.Running)
+                {
+                    runningCount++;
+                    if (!String.IsNullOrEmpty(a.Key))
+                    {
+                        this._prevRunningKeys.Add(a.Key);
+                    }
                 }
             }
 
@@ -174,9 +209,19 @@ namespace AgentPad.Core
             }
 
             // 1. Small cats (George & Willow parade) run across the row(s) of buttons where a job just finished!
-            if (finishedRowSet.Count > 0)
+            if (finishedRowMask != 0)
             {
-                var finishedRows = finishedRowSet.ToArray();
+                var rowCount = ((finishedRowMask & 1) != 0 ? 1 : 0) + ((finishedRowMask & 2) != 0 ? 1 : 0) + ((finishedRowMask & 4) != 0 ? 1 : 0);
+                var finishedRows = new Int32[rowCount];
+                var ri = 0;
+                for (var r = 0; r < 3; r++)
+                {
+                    if ((finishedRowMask & (1 << r)) != 0)
+                    {
+                        finishedRows[ri++] = r;
+                    }
+                }
+
                 if (this.Current != null
                     && this.Current.Kind == ShowKind.CatParade
                     && this.Current.IsActive(now)
@@ -218,7 +263,7 @@ namespace AgentPad.Core
                     this.Play(ShowKind.CatParade, now, isIdleShow: false, rows: finishedRows);
                 }
 
-                if (runningAgents.Count > 0)
+                if (runningCount > 0)
                 {
                     this._nextRunningShowAt = now + this.Between(RunningMinGap, RunningMaxGap);
                 }
@@ -226,8 +271,8 @@ namespace AgentPad.Core
                 return;
             }
 
-            // 2. Giant George randomly appears across all 9 keys while one or more jobs are running.
-            if (runningAgents.Count > 0)
+            // 2. George & Willow randomly visit across all 9 keys while one or more jobs are running.
+            if (runningCount > 0)
             {
                 this._nextIdleShowAt = 0;
                 if (this._nextRunningShowAt == 0)
@@ -236,7 +281,11 @@ namespace AgentPad.Core
                 }
                 else if (now >= this._nextRunningShowAt && this.Current == null)
                 {
-                    this.Play(ShowKind.GiantCat, now, isIdleShow: false);
+                    var pick = this._runningShowCount < 2
+                        ? ShowKind.GiantCat
+                        : RunningCatRotation[(this._runningShowCount - 2) % RunningCatRotation.Length];
+                    this._runningShowCount++;
+                    this.Play(pick, now, isIdleShow: false);
                     this._nextRunningShowAt = now + this.Between(RunningMinGap, RunningMaxGap);
                 }
 
@@ -251,12 +300,17 @@ namespace AgentPad.Core
             {
                 if (this._nextIdleShowAt == 0)
                 {
-                    this.Play(ShowKind.GiantCat, now, isIdleShow: true);
-                    this._nextIdleShowAt = now + DurationOf(ShowKind.GiantCat) + this.Between(IdleMinGap, IdleMaxGap);
+                    var firstPick = this._idleShowCount == 0
+                        ? ShowKind.GiantCat
+                        : IdleCatRotation[(this._idleShowCount - 1) % IdleCatRotation.Length];
+                    this._idleShowCount++;
+                    this.Play(firstPick, now, isIdleShow: true);
+                    this._nextIdleShowAt = now + DurationOf(firstPick) + this.Between(IdleMinGap, IdleMaxGap);
                 }
                 else if (now >= this._nextIdleShowAt && this.Current == null)
                 {
-                    var pick = this._rng.Next(3) == 0 ? ShowKind.CatParade : ShowKind.GiantCat;
+                    var pick = IdleCatRotation[(this._idleShowCount - 1) % IdleCatRotation.Length];
+                    this._idleShowCount++;
                     this.Play(pick, now, isIdleShow: true);
                     this._nextIdleShowAt = now + DurationOf(pick) + this.Between(IdleMinGap, IdleMaxGap);
                 }
@@ -308,6 +362,19 @@ namespace AgentPad.Core
         public const Double ParadeRowSeconds = 4.6;
         public static readonly Int32[] DefaultParadeRows = { 0, 1, 2 };
 
+        private static readonly Rgba StarTrailGold = Rgba.Hex("#FFE9A8");
+        private static readonly Rgba StarCoreWarm = Rgba.Hex("#FFF4CF");
+        private static readonly Rgba StarWhite = Rgba.Hex("#FFFFFF");
+        private static readonly Rgba[] ConfettiColors =
+        {
+            Theme.Running,
+            Theme.NeedsYou,
+            Theme.Done,
+            Rgba.Hex("#D97757"),
+            Rgba.Hex("#A57CF0"),
+            Rgba.Hex("#E2557A"),
+        };
+
         public static void Draw(Canvas c, Show show, Int32 keyIndex, Double now)
         {
             if (show == null || !show.IsActive(now) || !show.AffectsKey(keyIndex))
@@ -333,6 +400,15 @@ namespace AgentPad.Core
                     break;
                 case ShowKind.Confetti:
                     Confetti(c, s, ox, oy, t, show.Seed);
+                    break;
+                case ShowKind.LaserChase:
+                    Whimsy.LaserChasePad(c, s, ox, oy, t, show.Duration);
+                    break;
+                case ShowKind.CatNapPile:
+                    Whimsy.CatNapPilePad(c, s, ox, oy, t, show.Duration);
+                    break;
+                case ShowKind.Peekaboo:
+                    Whimsy.PeekabooPad(c, s, ox, oy, t, show.Duration);
                     break;
             }
         }
@@ -385,7 +461,7 @@ namespace AgentPad.Core
                 px += ((i * 37) % 17) - 8;
                 py += ((i * 53) % 15) - 7 + (age * 10);
                 var tw = 0.6 + (0.4 * Math.Sin(age * 20));
-                Whimsy.Star(c, (px - ox) * s, (py - oy) * s, (3.2 * (1 - (age / 1.2)) + 0.6) * s, Rgba.Hex("#FFE9A8").WithAlpha(tw * (1 - (age / 1.2))));
+                Whimsy.Star(c, (px - ox) * s, (py - oy) * s, (3.2 * (1 - (age / 1.2)) + 0.6) * s, StarTrailGold.WithAlpha(tw * (1 - (age / 1.2))));
             }
 
             if (t > travel)
@@ -397,26 +473,36 @@ namespace AgentPad.Core
             {
                 var (tx, ty) = At(t - (k * 0.018));
                 var a = 1 - (k / 15.0);
-                c.FillCircle((tx - ox) * s, (ty - oy) * s, (1.2 + (4.5 * a)) * s, Rgba.Hex("#FFF4CF").WithAlpha(a * 0.85));
+                c.FillCircle((tx - ox) * s, (ty - oy) * s, (1.2 + (4.5 * a)) * s, StarCoreWarm.WithAlpha(a * 0.85));
             }
 
             var (hx, hy) = At(t);
-            Whimsy.Star(c, (hx - ox) * s, (hy - oy) * s, 9 * s, Rgba.Hex("#FFFFFF"));
+            Whimsy.Star(c, (hx - ox) * s, (hy - oy) * s, 9 * s, StarWhite);
         }
 
-        // Confetti falls across all nine keys.
+        // Confetti falls across all nine keys (zero heap allocations via SplitMix64 + stackalloc quad).
         private static void Confetti(Canvas c, Double s, Double ox, Double oy, Double t, Int32 seed)
         {
-            var rng = new Random(seed);
-            var colors = new[] { Theme.Running, Theme.NeedsYou, Theme.Done, Rgba.Hex("#D97757"), Rgba.Hex("#A57CF0"), Rgba.Hex("#E2557A") };
+            var state = (UInt64)(UInt32)seed + 0x9E3779B97F4A7C15UL;
+            static UInt64 NextU64(ref UInt64 st)
+            {
+                var z = (st += 0x9E3779B97F4A7C15UL);
+                z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
+                z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
+                return z ^ (z >> 31);
+            }
+
+            static Double NextUnit(ref UInt64 st) => (NextU64(ref st) >> 11) * (1.0 / (1UL << 53));
+
+            Span<(Double x, Double y)> quad = stackalloc (Double x, Double y)[4];
             for (var i = 0; i < 80; i++)
             {
-                var x0 = rng.NextDouble() * GridSize;
-                var delay = rng.NextDouble() * 1.4;
-                var vy = 70 + (rng.NextDouble() * 60);
-                var sway = 6 + (rng.NextDouble() * 10);
-                var spin = (rng.NextDouble() * 10) - 5;
-                var col = colors[rng.Next(colors.Length)];
+                var x0 = NextUnit(ref state) * GridSize;
+                var delay = NextUnit(ref state) * 1.4;
+                var vy = 70 + (NextUnit(ref state) * 60);
+                var sway = 6 + (NextUnit(ref state) * 10);
+                var spin = (NextUnit(ref state) * 10) - 5;
+                var col = ConfettiColors[(Int32)(NextU64(ref state) % (UInt64)ConfettiColors.Length)];
                 var tt = t - delay;
                 if (tt < 0)
                 {
@@ -442,13 +528,11 @@ namespace AgentPad.Core
                 var h = 1.8 * s * Math.Abs(Math.Cos(tt * 6 + i)) + (0.6 * s);
                 var ca = Math.Cos(a);
                 var sa = Math.Sin(a);
-                c.FillPolygon(new List<(Double, Double)>
-                {
-                    (lx + (-w * ca) - (-h * sa), ly + (-w * sa) + (-h * ca)),
-                    (lx + (w * ca) - (-h * sa), ly + (w * sa) + (-h * ca)),
-                    (lx + (w * ca) - (h * sa), ly + (w * sa) + (h * ca)),
-                    (lx + (-w * ca) - (h * sa), ly + (-w * sa) + (h * ca)),
-                }, col);
+                quad[0] = (lx + (-w * ca) - (-h * sa), ly + (-w * sa) + (-h * ca));
+                quad[1] = (lx + (w * ca) - (-h * sa), ly + (w * sa) + (-h * ca));
+                quad[2] = (lx + (w * ca) - (h * sa), ly + (w * sa) + (h * ca));
+                quad[3] = (lx + (-w * ca) - (h * sa), ly + (-w * sa) + (h * ca));
+                c.FillPolygon(quad, col);
             }
         }
     }
