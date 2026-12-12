@@ -54,37 +54,26 @@ usage() { sed -n 2,35p "$0" | sed 's/^# \{0,1\}//'; }
 print_instructions() {
   local h="${1:-codex}"
   cat <<EOF
-## AgentPad keypad & CLI
+## Status keypad
 
-A physical 9-key Logitech MX Creative Keypad (plus optional Dialpad) tracks your progress, model pools, and questions. Use \`agentpad\` (or the \`agentpad\` MCP tools if connected; if neither is installed, continue normally):
+I watch your progress on a 9-key status keypad and steer pools from it. Use \`agentpad\` (or the \`agentpad\` MCP tools if connected; if \`agentpad\` isn't installed, carry on without it):
 
-1. **Before dispatching tasks or sub-agents**, check physical steering, pause state, and open model pools:
-   \`agentpad mode\`  -> JSON \`{mode, effort, paused, pools: {claude, codex, agy, deepseek}}\`
-   - Respect \`mode\` (\`plan\` | \`careful\` | \`standard\` | \`autopilot\`) and \`effort\` (\`fast\` | \`balanced\` | \`deep\` | \`max\`).
-   - Hold new dispatches while \`paused\` is \`true\`; skip pools set to \`off\`; conserve quota on \`low\`.
-
-2. **Report live task, step, and sub-agent progress** (each \`working\` call sends a heartbeat):
-   \`agentpad working "<detail>" --name "<label>" --harness $h --model <model> --task <task> --step <step> [--progress 0..100] [--ttl 10m] [--open <http-url-or-log-file>]\`
-   - For sub-agents, group them under the parent key (tapping the parent opens a 9-key sub-agent drill-down view):
-     \`agentpad working "<detail>" --harness $h --parent <parent-id> --id <child-id> --role <role>\`
-   - Between steps, check \`agentpad check\` -> \`{paused, stop_requested}\`. If \`stop_requested\` is \`true\`, finish the current step cleanly and stop.
-
-3. **Ask questions on the physical A-G keys** (never answer your own question or write to \`~/.agentboard/answers\`):
-   - Blocking: \`agentpad ask "<short question>" "<Option A>" "<Option B>" --recommended 0 --tool $h --json\`
-   - Non-blocking with safe timeout fallback:
-     \`QID=\$(agentpad ask "<question>" "<Opt A>" "<Opt B>" --recommended 0 --default 0 --timeout 15m --async --tool $h)\`
-     \`agentpad answer "\$QID" --json\`  (exit \`10\` while \`pending: true\`; exit \`0\` when resolved)
-   - Every JSON answer includes \`answered_by\` (\`key\` | \`quick_reply\` | \`dialpad\` | \`terminal\` | \`timeout\`) and \`human\` (\`true\`/\`false\`). Require \`human == true\` whenever a real person's approval is needed.
-   - Quick sign-off: \`agentpad confirm "<short question>" --tool $h\` (exit \`0\` approved, \`1\` rejected).
-
-4. **Finish, sticky alerts, and quota/spend gauges**:
-   - Free-form input wait: \`agentpad wait "<short prompt>" --tool $h\`
-   - Done / error: \`agentpad done "<one-line summary>" --tool $h\` or \`agentpad error "<short reason>" --tool $h\`
-   - Sticky incident (stays on pad until user taps key -> \`acknowledged: true\`):
-     \`agentpad alert "<incident>" --level red --sticky [--open <url-or-log>]\`
-   - Quota or spend gauge on Page 3:
-     \`agentpad meter <name> <value> --max <max> [--warn <warn>] [--unit '\$']\`
-   - Inspect board state as JSON: \`agentpad list --json\`
+- Before dispatching work or sub-agents, read my physical steering settings: \`agentpad mode\` returns \`{mode, effort, paused, pools}\`. Respect \`mode\` (\`plan\`, \`careful\`, \`standard\`, \`autopilot\`) and \`effort\` (\`fast\`, \`balanced\`, \`deep\`, \`max\`). Hold new dispatches while \`paused\` is \`true\`, skip any pool in \`pools\` (\`claude\`, \`codex\`, \`agy\`, \`deepseek\`) set to \`off\`, and conserve tokens on \`low\`.
+- Report what you're working on (each call also counts as a heartbeat):
+  \`agentpad working "<detail>" --name "<label>" --harness $h --model <model> --task <task> --step <step>\`
+  Add \`--progress 0..100\` when measurable, \`--ttl 10m\` if a silent hang should turn the key stale, or \`--open <url-or-log-file>\` so pressing the key opens a PR, build page, or log file.
+- Between steps, run \`agentpad check\` (\`{paused, stop_requested}\`). If \`stop_requested\` is \`true\`, finish the current step cleanly and stop.
+- If you spawn sub-agents, nest them under your parent id:
+  \`agentpad working "<detail>" --harness $h --parent <parent-id> --id <child-id> --role <role>\`
+  and call \`done\` or \`error\` with the same \`--parent\`, \`--id\`, and \`--role\` when each one finishes.
+- Put 2 to 7 way choices on the keypad instead of waiting in chat:
+  \`agentpad ask "<short question>" "<Option A>" "<Option B>" --recommended 0 --tool $h --json\`
+  If you can keep working while waiting, pass \`--async --timeout 15m --default 0\` (which prints \`<id>\`) and check \`agentpad answer <id> --json\` later (exit \`10\` while \`pending: true\`, \`0\` when answered). Check \`human == true\` (\`answered_by\` is \`key\`, \`quick_reply\`, or \`dialpad\`) whenever a real person must approve; \`answered_by == "timeout"\` (\`human == false\`) means the timer picked the default. Never answer your own question or write to \`~/.agentboard/answers\`.
+- For a quick yes/no gate: \`agentpad confirm "<short question>" --tool $h\` (exit \`0\` approved, \`1\` rejected).
+- Before stopping for free-form text: \`agentpad wait "<short question>" --tool $h\`.
+- When finished or stopped: \`agentpad done "<one-line result>" --tool $h\` or \`agentpad error "<short reason>" --tool $h\`.
+- For incidents that shouldn't clear on their own: \`agentpad alert "<what broke>" --level red --sticky\` (stays up until I press the key, which sets \`acknowledged: true\` in \`agentpad list --json\`).
+- To show quota or spend on Page 3: \`agentpad meter <name> <value> --max <max> [--warn <warn>] [--unit '\$']\`.
 EOF
 }
 

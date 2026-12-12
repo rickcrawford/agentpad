@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""AgentPad MCP Server (Model Context Protocol over stdio, zero third-party dependencies).
+"""AgentPad MCP server (Model Context Protocol over stdio, standard-library Python).
 
-Exposes physical Logitech MX Creative Keypad & Dialpad tools to AI coding agents:
-  • agentpad_ask          — multiple-choice question (A–G) with ★ REC highlight, async mode, and timeout default
-  • agentpad_answer       — check or wait for an async question's answer (with human-only answered_by provenance)
-  • agentpad_confirm      — 1-tap Approve / Reject confirmation on the keypad
-  • agentpad_status       — live agent / sub-agent key status, progress, --ttl, --open, sticky, pause/stop feedback
-  • agentpad_alert        — sticky red/amber incident alert that stays on the pad until acknowledged by a key press
-  • agentpad_meter        — quota and spend gauges displayed on Page 3 model pool & gauge tiles
-  • agentpad_get_steering — read physical Dialpad/Keypad autonomy mode, effort, pause flag, model pools & meters
-  • agentpad_list_agents  — inspect active sessions, nested sub-agents, stale/ack/stop state, questions & gauges
+Exposes Logitech MX Creative Keypad and Dialpad tools to coding agents:
+  - agentpad_ask: multiple-choice question (A to G) with REC highlight, async mode, and timeout default
+  - agentpad_answer: check or wait on an async question's answer (with answered_by and human fields)
+  - agentpad_confirm: 1-tap Approve / Reject confirmation on the keypad
+  - agentpad_status: agent and sub-agent key status, progress, ttl, open, sticky, and pause/stop flags
+  - agentpad_alert: sticky red or amber incident card that stays up until pressed
+  - agentpad_meter: quota and spend bars shown on Page 3 pool and gauge keys
+  - agentpad_get_steering: read Dialpad and Page 3 mode, effort, pause flag, model pools, and meters
+  - agentpad_list_agents: read active sessions, nested sub-agents, stale/ack/stop state, questions, and meters
 """
 import json
 import os
@@ -34,26 +34,27 @@ POOL_LEVELS = ("on", "low", "off")
 def build_harness_instructions(harness_name: str = "") -> str:
     h = (harness_name or "your-harness").strip()
     return (
-        "AgentPad connects you to the user's physical 9-key Logitech MX Creative Keypad and Dialpad.\n"
-        "1. Steering & Model Pools: Before starting or dispatching tasks, call `agentpad_get_steering` "
+        "I watch your progress on a 9-key Logitech MX Creative Keypad and steer pools from it.\n"
+        "1. Steering and pools: Before starting or dispatching tasks, call `agentpad_get_steering` "
         "(or CLI `agentpad mode`) to read `mode` (plan|careful|standard|autopilot), `effort` (fast|balanced|deep|max), "
         "`paused`, `pools` (claude, codex, agy, deepseek: on|low|off), and `meters`. Hold new dispatches while `paused` "
-        "is true, never dispatch to a pool set to `off`, and conserve quota on `low`.\n"
-        "2. Live Status, Tasks & Sub-agents: Report task and step transitions with `agentpad_status` "
-        f"(e.g. state='working', name='<label>', harness='{h}', model='<model>', task='<task>', step='<step>', "
+        "is true, skip any pool set to `off`, and conserve tokens on `low`.\n"
+        "2. Status, tasks, and sub-agents: Report task and step changes with `agentpad_status` "
+        f"(state='working', name='<label>', harness='{h}', model='<model>', task='<task>', step='<step>', "
         "detail='<current action>', progress=0..100, ttl='10m', open='<http(s)-url-or-local-log>'). "
-        "For sub-agents, pass `parent_id` (parent's session/agent_id), a unique `agent_id`, and `role` so children "
-        "group under the parent key and open in the 9-key sub-agent drill-down view. Every `agentpad_status` call "
-        "(and CLI `agentpad check`) returns `{paused, stop_requested}`—if `stop_requested` is true, finish the current "
-        "atomic step cleanly and stop.\n"
-        "3. Questions & Human Provenance: Use `agentpad_ask` (2–7 options A–G, highlight `recommended`) or "
-        "`agentpad_confirm` instead of burying choices in terminal output. Set `async=true` (with optional `default` "
-        "and `timeout_seconds`) so you can keep working and poll `agentpad_answer(id)`. Every answer includes "
-        "`answered_by` ('key'|'quick_reply'|'dialpad'|'terminal'|'timeout') and `human` (true/false). Never treat "
-        "`answered_by == 'timeout'` (`human == false`) as human approval, and never write files into answers/.\n"
-        "4. Sticky Alerts & Quota Gauges: Use `agentpad_alert(message, level='red'|'amber', sticky=true)` for "
-        "incidents that must stay on the pad until physically tapped (`acknowledged == true` in `agentpad_list_agents`), "
-        "and `agentpad_meter(name, value, max, warn, unit)` to display quota or spend bars on Page 3."
+        "For sub-agents, pass `parent_id` (the parent's session or agent_id), a unique `agent_id`, and `role` so "
+        "children nest under the parent key and open in the 9-key sub-agent drill-down view. Every `agentpad_status` "
+        "call (and CLI `agentpad check`) returns `{paused, stop_requested}`. If `stop_requested` is true, finish the "
+        "current step cleanly and stop.\n"
+        "3. Questions and approvals: Put 2 to 7 way choices on the keypad with `agentpad_ask` (highlight `recommended`) "
+        "or `agentpad_confirm` instead of burying options in chat. Pass `async=true` (with optional `default` and "
+        "`timeout_seconds`) when you can keep working and check `agentpad_answer(id)` later. Every answer includes "
+        "`answered_by` ('key'|'quick_reply'|'dialpad'|'terminal'|'timeout') and `human` (true/false). Require "
+        "`human == true` when a real person's sign-off is needed (`answered_by == 'timeout'` means the timer picked "
+        "the default), and never write files into answers/.\n"
+        "4. Sticky alerts and quota bars: Call `agentpad_alert(message, level='red'|'amber', sticky=true)` for "
+        "incidents that shouldn't clear until I tap the key (`acknowledged == true` in `agentpad_list_agents`), and "
+        "`agentpad_meter(name, value, max, warn, unit)` to show quota or spend bars on Page 3."
     )
 
 
@@ -733,7 +734,7 @@ def list_agents(now: int | None = None) -> dict:
 TOOLS = [
     {
         "name": "agentpad_ask",
-        "description": "Display a multiple-choice question (options A–G) on the user's Logitech MX Creative Keypad. Blocks until pressed by default, or returns an id immediately when async=true (poll with agentpad_answer). Every resolved answer includes answered_by ('key' | 'quick_reply' | 'dialpad' | 'terminal' | 'timeout') and human (true/false).",
+        "description": "Show a multiple-choice question (options A to G) on the Logitech MX Creative Keypad. Blocks until pressed by default, or returns an id right away when async=true (check with agentpad_answer). Every answer includes answered_by ('key' | 'quick_reply' | 'dialpad' | 'terminal' | 'timeout') and human (true/false).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -810,7 +811,7 @@ TOOLS = [
                 "task": {"type": "string", "description": "Optional task identifier or title being worked on"},
                 "step": {"type": "string", "description": "Optional short step name within the task (e.g. 'design_eval', 'review')"},
                 "detail": {"type": "string", "description": "Short current action, question, or completion summary"},
-                "progress": {"type": "integer", "minimum": 0, "maximum": 100, "description": "Optional percentage progress bar (0–100)"},
+                "progress": {"type": "integer", "minimum": 0, "maximum": 100, "description": "Optional percentage progress bar (0 to 100)"},
                 "ttl": {"type": ["integer", "string"], "description": "Optional dead-man heartbeat timeout (e.g. 600 or '10m'); key marks stale if unrefreshed"},
                 "open": {"type": "string", "description": "Optional http(s) URL or local log file path opened when the user presses this key"},
                 "sticky": {"type": "boolean", "description": "When true on error/wait, keeps the key on the pad until acknowledged by a physical press"},
