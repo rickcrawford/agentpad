@@ -51,6 +51,19 @@ namespace AgentPad.Tests
             Run(nameof(WorkspaceSummaryAndEntryBadgeRenderCleanly), WorkspaceSummaryAndEntryBadgeRenderCleanly);
             Run(nameof(HookBootstrapExtractsSafelyAndConfiguresIdempotently), HookBootstrapExtractsSafelyAndConfiguresIdempotently);
             Run(nameof(RenderingAllocatesZeroLohAndCachesDuplicateFrames), RenderingAllocatesZeroLohAndCachesDuplicateFrames);
+            Run(nameof(NameAndLegacyFallbackDisplayCleanly), NameAndLegacyFallbackDisplayCleanly);
+            Run(nameof(WhoAndTaskStepRenderOnDisplay), WhoAndTaskStepRenderOnDisplay);
+            Run(nameof(SubagentsNestUnderParentOnBoardAndDisplay), SubagentsNestUnderParentOnBoardAndDisplay);
+            Run(nameof(StaleAgentDetectedFromBeatsAfterTenMinutes), StaleAgentDetectedFromBeatsAfterTenMinutes);
+            Run(nameof(ClickingParentWithMultipleRunningSubagentsOpensSubagentView), ClickingParentWithMultipleRunningSubagentsOpensSubagentView);
+            Run(nameof(AsyncQuestionTimeoutDefaultAndAnsweredByProvenance), AsyncQuestionTimeoutDefaultAndAnsweredByProvenance);
+            Run(nameof(ModelPoolsPauseMetersAndPage3Controls), ModelPoolsPauseMetersAndPage3Controls);
+            Run(nameof(GracefulStopArmingAndCustomTtl), GracefulStopArmingAndCustomTtl);
+            Run(nameof(StickyAlertsStayUntilHumanAcknowledge), StickyAlertsStayUntilHumanAcknowledge);
+            Run(nameof(OpenTargetValidationBlocksInjectionAndExecutables), OpenTargetValidationBlocksInjectionAndExecutables);
+            Run(nameof(ElapsedTimeAndWaitingSubagentCountOnDisplay), ElapsedTimeAndWaitingSubagentCountOnDisplay);
+            Run(nameof(NewCatShowsRenderAcrossGridAndRotateInChoreographer), NewCatShowsRenderAcrossGridAndRotateInChoreographer);
+            Run(nameof(SettledFileCachesSkipRedundantDiskParsesAndInvalidateOnEdit), SettledFileCachesSkipRedundantDiskParsesAndInvalidateOnEdit);
 
             Console.WriteLine();
             Console.WriteLine($"{_passed} passed, {Failures.Count} failed");
@@ -456,7 +469,22 @@ namespace AgentPad.Tests
                 ControlDeck.SetupHooks(5),
                 ControlDeck.ShowPreview("giant"),
                 ControlDeck.ShowPreview("parade"),
+                ControlDeck.ShowPreview("laser"),
+                ControlDeck.ShowPreview("cuddle"),
+                ControlDeck.ShowPreview("peekaboo"),
+                ControlDeck.ShowPreview("star"),
+                ControlDeck.ShowPreview("confetti"),
                 ControlDeck.ExitWorkspace(),
+                ControlDeck.ModelPool("claude", "on", new MeterRecord { Key = "claude-quota", Name = "claude-quota", Value = 82, Max = 100, Warn = 80 }),
+                ControlDeck.ModelPool("codex", "low"),
+                ControlDeck.ModelPool("deepseek", "off"),
+                ControlDeck.Meter(new MeterRecord { Key = "aws-today", Name = "aws-today", Value = 46, Max = 200, Unit = "$" }, 1),
+                ControlDeck.Meter(null, 2),
+                ControlDeck.PauseDispatch(true),
+                ControlDeck.PauseDispatch(false),
+                ControlDeck.StopAgent(true),
+                ControlDeck.StopAgent(false, "worker"),
+                ControlDeck.AckAlerts(2),
             };
 
             foreach (var size in new[] { 116, 96, 80 })
@@ -495,6 +523,46 @@ namespace AgentPad.Tests
             progRec.Progress = 64;
             yield return new Tile { Kind = TileKind.Agent, Agent = progRec, Selected = true };
 
+            var richRec = new AgentRecord
+            {
+                Key = "rich",
+                Name = "design-eval 5615",
+                Harness = "codex",
+                Model = "gpt-6.2-sol",
+                Task = "5615",
+                Step = "design_eval",
+                Detail = "evaluating rubric",
+                State = AgentState.Running,
+                Progress = 52,
+                Ts = now - 5,
+                Since = now - 20,
+                Beats = new List<Int64> { now - 2 },
+                Subagents = new List<AgentRecord>
+                {
+                    new AgentRecord { Key = "rich--1", IsSubagent = true, ParentId = "rich", Role = "reviewer", State = AgentState.Running, Ts = now - 2, Since = now - 10, Beats = new List<Int64> { now - 2 } },
+                    new AgentRecord { Key = "rich--2", IsSubagent = true, ParentId = "rich", Role = "tester", State = AgentState.NeedsYou, Ts = now - 3, Since = now - 8, Beats = new List<Int64> { now - 3 } },
+                },
+            };
+            yield return new Tile { Kind = TileKind.Agent, Agent = richRec };
+            yield return new Tile { Kind = TileKind.Agent, Agent = richRec, IsSubagentViewParent = true };
+
+            var staleRec = A("stale", AgentState.Running, ts: now - 10, since: now - 700);
+            staleRec.Beats.Add(now - 650);
+            staleRec.Progress = 30;
+            yield return new Tile { Kind = TileKind.Agent, Agent = staleRec };
+
+            var alertRec = A("alert1", AgentState.Error, ts: now - 500, since: now - 500);
+            alertRec.Sticky = true;
+            alertRec.AlertLevel = "red";
+            alertRec.OpenTarget = "http://127.0.0.1:8765/tasks/engine-5637";
+            yield return new Tile { Kind = TileKind.Agent, Agent = alertRec };
+
+            yield return new Tile
+            {
+                Kind = TileKind.ExpiredNotice,
+                ExpiredNotice = new ExpiredQuestionNotice("q-exp", "billing", "Deploy target?", "Staging", true, now - 2),
+            };
+
             var q = QuestionPrompt.Parse("q1", "{\"question\":\"Auth token storage?\",\"project\":\"myapp\",\"tool\":\"claude\",\"options\":[\"HttpOnly Cookie\",\"LocalStorage\",\"In-Memory\"],\"recommended\":0}");
             foreach (var qt in Board.BuildQuestionTiles(q, 0))
             {
@@ -508,7 +576,17 @@ namespace AgentPad.Tests
             {
                 foreach (var tile in AllTiles(1000))
                 {
-                    foreach (var show in new[] { null, new Show(ShowKind.GiantCat, 997.5, 7.2, 3), new Show(ShowKind.CatParade, 998, 6.6, 3), new Show(ShowKind.Confetti, 999, 4.2, 3), new Show(ShowKind.ShootingStar, 999.5, 2.8, 3) })
+                    foreach (var show in new[]
+                    {
+                        null,
+                        new Show(ShowKind.GiantCat, 997.5, 7.2, 3),
+                        new Show(ShowKind.CatParade, 998, 6.6, 3),
+                        new Show(ShowKind.LaserChase, 998.2, 5.8, 3),
+                        new Show(ShowKind.CatNapPile, 997.4, 7.6, 3),
+                        new Show(ShowKind.Peekaboo, 998.0, 5.4, 3),
+                        new Show(ShowKind.Confetti, 999, 4.2, 3),
+                        new Show(ShowKind.ShootingStar, 999.5, 2.8, 3),
+                    })
                     {
                         for (var key = 0; key < 9; key += 4)
                         {
@@ -883,6 +961,541 @@ namespace AgentPad.Tests
             Directory.Delete(home, true);
             Directory.Delete(homeWin, true);
         }
+
+        private static void NameAndLegacyFallbackDisplayCleanly()
+        {
+            const Double Now = 2000;
+            var named = AgentRecord.Parse("eval1",
+                "{\"tool\":\"mcp\",\"kind\":\"session\",\"session\":\"eval1\",\"name\":\"design-eval 5615\",\"state\":\"running\",\"detail\":\"scoring layout\",\"progress\":70,\"ts\":1995,\"since\":1980,\"beats\":[1995]}");
+            Assert(named.Title == "design-eval 5615", "explicit name becomes title: " + named.Title);
+            var namedFrame = KeyFace.Render(new Tile { Kind = TileKind.Agent, Agent = named }, 116, 116, Now);
+            Assert(namedFrame.Texts.Any(t => t.Text == "design-eval 5615"), "name shown as primary label");
+            Assert(namedFrame.Texts.Any(t => t.Text == "scoring layout"), "detail shown as second line");
+            Assert(namedFrame.Texts.Any(t => t.Text == "70%"), "progress percentage shown alongside bar");
+
+            // Existing MCP call sending only state and detail (no name, no project) falls back to detail text.
+            var detailOnly = AgentRecord.Parse("legacy1",
+                "{\"tool\":\"mcp\",\"kind\":\"session\",\"session\":\"legacy1\",\"state\":\"running\",\"detail\":\"migrating schema\",\"ts\":1998,\"since\":1990,\"beats\":[1998]}");
+            Assert(detailOnly.Title == "migrating schema", "no name falls back to detail: " + detailOnly.Title);
+            var legacyFrame = KeyFace.Render(new Tile { Kind = TileKind.Agent, Agent = detailOnly }, 116, 116, Now);
+            var titleOps = legacyFrame.Texts.Where(t => t.Text == "migrating schema").ToList();
+            Assert(titleOps.Count == 1 && titleOps[0].Y == 33, "legacy detail-only renders once at classic title row");
+            Assert(legacyFrame.Texts.Any(t => t.Text == "working" && t.Y == 54), "classic second row preserved without duplicate text");
+
+            // Existing hook call with project + detail keeps exact classic two-line display.
+            var hookRec = AgentRecord.Parse("hook1",
+                "{\"tool\":\"claude\",\"kind\":\"session\",\"session\":\"hook1\",\"project\":\"billing\",\"state\":\"running\",\"detail\":\"Bash\",\"ts\":1998,\"since\":1990,\"beats\":[1998]}");
+            var hookFrame = KeyFace.Render(new Tile { Kind = TileKind.Agent, Agent = hookRec }, 116, 116, Now);
+            Assert(hookFrame.Texts.Any(t => t.Text == "billing" && t.Y == 33) && hookFrame.Texts.Any(t => t.Text == "Bash" && t.Y == 54),
+                "hook project + detail displays identically to before");
+        }
+
+        private static void WhoAndTaskStepRenderOnDisplay()
+        {
+            var rec = AgentRecord.Parse("w1",
+                "{\"tool\":\"mcp\",\"kind\":\"session\",\"session\":\"w1\",\"name\":\"design-eval 5615\",\"harness\":\"codex\",\"model\":\"gpt-6.2-sol\",\"task\":\"5615\",\"step\":\"design_eval\",\"detail\":\"scoring rubric\",\"progress\":40,\"state\":\"running\",\"ts\":5000,\"since\":4950,\"beats\":[5000]}");
+            Assert(rec.Harness == "codex" && rec.Model == "gpt-6.2-sol" && rec.EffectiveTool == "codex", "harness/model parsed and drives badge tool");
+            Assert(rec.Task == "5615" && rec.Step == "design_eval", "task/step parsed");
+
+            var frame = KeyFace.Render(new Tile { Kind = TileKind.Agent, Agent = rec }, 116, 116, 5002);
+            var texts = frame.Texts.Select(t => t.Text).ToList();
+            Assert(texts.Contains("X"), "codex tool letter badge");
+            Assert(texts.Contains("design-eval 5615"), "name rendered: " + String.Join(" | ", texts));
+            Assert(texts.Contains("codex · gpt-6.2-sol"), "harness and model rendered beside name: " + String.Join(" | ", texts));
+            Assert(texts.Contains("scoring rubric"), "detail rendered on second line: " + String.Join(" | ", texts));
+            Assert(texts.Contains("5615 · design_eval"), "task and step rendered: " + String.Join(" | ", texts));
+            Assert(texts.Contains("40%"), "progress preserved: " + String.Join(" | ", texts));
+        }
+
+        private static void SubagentsNestUnderParentOnBoardAndDisplay()
+        {
+            var parent = AgentRecord.Parse("p1",
+                "{\"tool\":\"codex\",\"kind\":\"session\",\"session\":\"p1\",\"agent_id\":\"p1\",\"name\":\"feature-build\",\"state\":\"running\",\"detail\":\"orchestrating\",\"ts\":3000,\"since\":2950,\"beats\":[3000]}");
+            var sub1 = AgentRecord.Parse("p1--s1",
+                "{\"tool\":\"codex\",\"kind\":\"subagent\",\"session\":\"p1\",\"agent_id\":\"s1\",\"parent_id\":\"p1\",\"role\":\"rev\",\"state\":\"running\",\"detail\":\"diff audit\",\"ts\":3001,\"since\":2980,\"beats\":[3001]}");
+            var sub2 = AgentRecord.Parse("p1--s2",
+                "{\"tool\":\"codex\",\"kind\":\"subagent\",\"session\":\"p1\",\"agent_id\":\"s2\",\"parent_id\":\"p1\",\"role\":\"sec\",\"state\":\"needs_you\",\"detail\":\"approve scope\",\"ts\":3002,\"since\":2990,\"beats\":[3002]}");
+
+            var kept = SlotStore.Apply(new List<AgentRecord> { parent, sub1, sub2 }, 3005, _ => true, out _);
+            Assert(parent.Subagents.Count == 2 && parent.Subagents[0].EffectiveRole == "sec" && parent.Subagents[1].EffectiveRole == "rev",
+                "subagents attached to parent ordered by urgency");
+
+            var board = new Board();
+            board.Update(kept, 3005);
+            Assert(board.Tiles[0].Kind == TileKind.Agent && board.Tiles[0].Agent.Key == "p1" && board.Tiles[1].Kind == TileKind.Empty,
+                "nested subagents stay grouped under their parent on main board");
+
+            var parentFrame = KeyFace.Render(board.Tiles[0], 116, 116, 3005);
+            var combined = String.Join(" | ", parentFrame.Texts.Select(t => t.Text));
+            Assert(combined.Contains("2▸") && combined.Contains("sec:wait") && combined.Contains("rev:run"),
+                "parent tile shows subagent roles and states: " + combined);
+        }
+
+        private static void StaleAgentDetectedFromBeatsAfterTenMinutes()
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "agentpad-stale-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            // Beat is at t=1000, while ts=1599 (e.g. non-beat metadata update): staleness must be driven by beats.
+            File.WriteAllText(Path.Combine(dir, "worker.json"),
+                "{\"tool\":\"codex\",\"kind\":\"session\",\"session\":\"worker\",\"name\":\"long-eval\",\"state\":\"running\",\"detail\":\"running benchmark\",\"progress\":55,\"ts\":1599,\"since\":1000,\"beats\":[980,1000]}");
+
+            var now = 1599.0; // 599s since last beat (< 10 minutes) -> still active, not stale.
+            var hub = new AgentHub(new SlotStore(dir, () => (Int64)now, _ => true), () => now, idleSeconds: () => 0);
+            hub.Refresh();
+            Assert(!hub.GetTile(0).Agent.IsStale(now), "599s since last beat is not stale");
+            var freshFrame = hub.Render(0, 116, 116);
+            Assert(!freshFrame.Texts.Any(t => t.Text.Contains("stale")), "fresh frame does not show stale");
+
+            // Cross 10-minute (600s) beat threshold -> reported & displayed as stale, while keeping progress bar.
+            var changed = new List<Int32>();
+            hub.KeyChanged += k => changed.Add(k);
+            now = 1605.0;
+            hub.Refresh();
+            Assert(changed.Contains(0), "crossing stale threshold notifies KeyChanged");
+            Assert(hub.GetTile(0).Agent.IsStale(now), "605s since last beat is stale");
+            var staleFrame = hub.Render(0, 116, 116);
+            Assert(!staleFrame.Animated, "stale tile stops running animation");
+            Assert(staleFrame.Texts.Any(t => t.Text == "stale") && staleFrame.Texts.Any(t => t.Text == "55%"),
+                "stale display shows stale state and preserves progress: " + String.Join(" | ", staleFrame.Texts.Select(t => t.Text)));
+
+            // Without progress bar, stale display shows "stale Xm ago".
+            var noProgStale = AgentRecord.Parse("np",
+                "{\"tool\":\"claude\",\"kind\":\"session\",\"session\":\"np\",\"name\":\"quiet-job\",\"state\":\"running\",\"detail\":\"waiting on tool\",\"ts\":1600,\"since\":900,\"beats\":[950]}");
+            var noProgFrame = KeyFace.Render(new Tile { Kind = TileKind.Agent, Agent = noProgStale }, 116, 116, 1605);
+            Assert(noProgFrame.Texts.Any(t => t.Text == "stale 10m ago"),
+                "stale status bar shows stale age: " + String.Join(" | ", noProgFrame.Texts.Select(t => t.Text)));
+
+            Directory.Delete(dir, true);
+        }
+
+        private static void ClickingParentWithMultipleRunningSubagentsOpensSubagentView()
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "agentpad-subview-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            var now = 4000.0;
+
+            File.WriteAllText(Path.Combine(dir, "parent1.json"),
+                "{\"tool\":\"codex\",\"kind\":\"session\",\"session\":\"parent1\",\"agent_id\":\"parent1\",\"name\":\"design-eval 5615\",\"harness\":\"codex\",\"model\":\"gpt-6.2-sol\",\"state\":\"running\",\"detail\":\"coordinating\",\"ts\":4000,\"since\":3950,\"beats\":[4000]}");
+            File.WriteAllText(Path.Combine(dir, "parent1--c1.json"),
+                "{\"tool\":\"codex\",\"kind\":\"subagent\",\"session\":\"parent1\",\"agent_id\":\"c1\",\"parent_id\":\"parent1\",\"role\":\"researcher\",\"state\":\"running\",\"detail\":\"reading specs\",\"ts\":4000,\"since\":3960,\"beats\":[4000]}");
+            File.WriteAllText(Path.Combine(dir, "parent1--c2.json"),
+                "{\"tool\":\"codex\",\"kind\":\"subagent\",\"session\":\"parent1\",\"agent_id\":\"c2\",\"parent_id\":\"parent1\",\"role\":\"reviewer\",\"state\":\"needs_you\",\"detail\":\"confirm API\",\"ts\":4000,\"since\":3970,\"beats\":[4000]}");
+            File.WriteAllText(Path.Combine(dir, "parent1--c3.json"),
+                "{\"tool\":\"codex\",\"kind\":\"subagent\",\"session\":\"parent1\",\"agent_id\":\"c3\",\"parent_id\":\"parent1\",\"role\":\"verifier\",\"state\":\"running\",\"detail\":\"running suite\",\"progress\":80,\"ts\":4000,\"since\":3980,\"beats\":[4000]}");
+            File.WriteAllText(Path.Combine(dir, "solo.json"),
+                "{\"tool\":\"claude\",\"kind\":\"session\",\"session\":\"solo\",\"name\":\"solo-task\",\"state\":\"running\",\"detail\":\"editing\",\"ts\":3999,\"since\":3950,\"beats\":[3999]}");
+
+            var hub = new AgentHub(new SlotStore(dir, () => (Int64)now, _ => true), () => now, idleSeconds: () => 0);
+            hub.Refresh();
+
+            // Main board has parent1 on key 0 (due to urgent child) and solo on key 1.
+            Assert(!hub.IsSubagentViewOpen, "starts on main board");
+            Assert(hub.GetTile(0).Agent.Key == "parent1" && hub.GetTile(1).Agent.Key == "solo", "main board shows top-level agents");
+
+            // Clicking solo (0 subagents) does not open subagent view.
+            hub.Press(1);
+            Assert(!hub.IsSubagentViewOpen, "solo agent click stays on main board");
+
+            // Clicking parent1 (3 active subagents) opens the subagent view!
+            hub.Press(0);
+            Assert(hub.IsSubagentViewOpen && hub.FocusedParentKey == "parent1", "clicking parent opens subagent view");
+
+            // Top-left button (Key 0) is the parent agent with back badge.
+            var topLeft = hub.GetTile(0);
+            Assert(topLeft.Kind == TileKind.Agent && topLeft.IsSubagentViewParent && topLeft.Agent.Key == "parent1", "key 0 is parent agent");
+            var topLeftFrame = hub.Render(0, 116, 116);
+            Assert(topLeftFrame.Texts.Any(t => t.Text == "design-eval 5615") && topLeftFrame.Texts.Any(t => t.Text == "← back"),
+                "top-left renders parent agent with back hint");
+
+            // Keys 1..3 are the running/waiting child subagents and their status.
+            var childRoles = Enumerable.Range(1, 3).Select(i => hub.GetTile(i).Agent?.EffectiveRole).ToList();
+            Assert(childRoles.SequenceEqual(new[] { "reviewer", "researcher", "verifier" }),
+                "sub-views show each child agent ordered by urgency: " + String.Join(",", childRoles));
+            Assert(hub.GetTile(4).Kind == TileKind.Empty, "remaining slots empty");
+
+            var child1Texts = hub.Render(1, 116, 116).Texts.Select(t => t.Text).ToList();
+            var child3Texts = hub.Render(3, 116, 116).Texts.Select(t => t.Text).ToList();
+            Assert(child1Texts.Contains("reviewer") && child1Texts.Contains("confirm API"), "child 1 shows role and waiting detail");
+            Assert(child3Texts.Contains("verifier") && child3Texts.Contains("running suite") && child3Texts.Contains("80%"), "child 3 shows role, detail, and progress");
+
+            // Clicking top-left parent button (Key 0) returns to the main board.
+            hub.Press(0);
+            Assert(!hub.IsSubagentViewOpen && hub.GetTile(1).Agent?.Key == "solo", "tapping top-left parent returns to main board");
+
+            Directory.Delete(dir, true);
+        }
+
+        private static void AsyncQuestionTimeoutDefaultAndAnsweredByProvenance()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "agentpad-asyncq-" + Guid.NewGuid().ToString("N"));
+            var slotsDir = Path.Combine(root, "slots");
+            var qDir = Path.Combine(root, "questions");
+            var aDir = Path.Combine(root, "answers");
+            Directory.CreateDirectory(slotsDir);
+            Directory.CreateDirectory(qDir);
+            var now = 7000.0;
+
+            // 1. Human press via Quick Reply sets answered_by="quick_reply" and human=true.
+            File.WriteAllText(Path.Combine(qDir, "q-human.json"),
+                "{\"id\":\"q-human\",\"tool\":\"codex\",\"project\":\"api\",\"question\":\"Cache?\",\"options\":[\"Redis\",\"Memory\"],\"recommended\":0,\"ts\":7000,\"expires\":7300}");
+            var hub = new AgentHub(new SlotStore(slotsDir, () => (Int64)now, _ => true), () => now, new PromptStore(root, () => (Int64)now, _ => true), idleSeconds: () => 0);
+            hub.Refresh();
+            Assert(hub.AcceptRecommended(), "accepted recommended");
+            using (var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(aDir, "q-human.json"))))
+            {
+                Assert(doc.RootElement.GetProperty("answered_by").GetString() == "quick_reply"
+                    && doc.RootElement.GetProperty("human").GetBoolean(),
+                    "quick reply provenance");
+            }
+
+            // 2. Question with default=1 expires -> answered_by="timeout", human=false, and pad shows EXPIRED card until dismissed.
+            File.WriteAllText(Path.Combine(qDir, "q-def.json"),
+                "{\"id\":\"q-def\",\"tool\":\"codex\",\"project\":\"api\",\"question\":\"Rollout mode?\",\"options\":[\"Full\",\"Canary\"],\"default\":1,\"ts\":7000,\"expires\":7060}");
+            hub.Refresh();
+            Assert(hub.HasActiveQuestion, "defaulted question active before expiry");
+
+            now = 7061.0;
+            hub.Refresh();
+            Assert(!hub.HasActiveQuestion, "expired question leaves active prompt state");
+            using (var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(aDir, "q-def.json"))))
+            {
+                var r = doc.RootElement;
+                Assert(r.GetProperty("selected_index").GetInt32() == 1
+                    && r.GetProperty("selected_option").GetString() == "Canary"
+                    && r.GetProperty("answered_by").GetString() == "timeout"
+                    && !r.GetProperty("human").GetBoolean()
+                    && r.GetProperty("expired").GetBoolean(),
+                    "timeout default answer marks human=false and answered_by=timeout");
+            }
+
+            Assert(hub.GetTile(0).Kind == TileKind.ExpiredNotice, "pad shows expired notice card");
+            var expTexts = hub.Render(0, 116, 116).Texts.Select(t => t.Text).ToList();
+            Assert(expTexts.Contains("EXPIRED") && expTexts.Any(t => t.Contains("Canary")),
+                "expired card shows chosen default: " + String.Join(" | ", expTexts));
+
+            hub.Press(0);
+            Assert(hub.GetTile(0).Kind != TileKind.ExpiredNotice, "tapping expired card dismisses it");
+
+            Directory.Delete(root, true);
+        }
+
+        private static void ModelPoolsPauseMetersAndPage3Controls()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "agentpad-pools-" + Guid.NewGuid().ToString("N"));
+            var slotsDir = Path.Combine(root, "slots");
+            var metersDir = Path.Combine(root, "meters");
+            Directory.CreateDirectory(slotsDir);
+            Directory.CreateDirectory(metersDir);
+            var now = 3000.0;
+
+            File.WriteAllText(Path.Combine(metersDir, "claude-quota.json"),
+                "{\"name\":\"claude-quota\",\"value\":82,\"max\":100,\"warn\":80,\"ts\":3000}");
+            File.WriteAllText(Path.Combine(metersDir, "aws-today.json"),
+                "{\"name\":\"aws-today\",\"value\":46,\"max\":200,\"unit\":\"$\",\"ts\":3000}");
+
+            var hub = new AgentHub(
+                new SlotStore(slotsDir, () => (Int64)now, _ => true),
+                () => now,
+                steering: new SteeringStore(root),
+                idleSeconds: () => 0,
+                meters: new MeterStore(root, () => (Int64)now));
+            hub.Refresh();
+
+            Assert(hub.CurrentSteering.GetPool("claude") == "on" && !hub.CurrentSteering.Paused, "default pools on and not paused");
+            hub.StepPool("codex", 1); // on -> low
+            hub.StepPool("deepseek", 2); // on -> low -> off
+            hub.TogglePause();
+
+            var reloaded = new SteeringStore(root).Load();
+            Assert(reloaded.GetPool("codex") == "low" && reloaded.GetPool("deepseek") == "off" && reloaded.Paused,
+                "pools and pause persisted in mode.json");
+
+            var claudeMeter = hub.GetPoolMeter("claude");
+            Assert(claudeMeter != null && claudeMeter.IsWarning && claudeMeter.FormatReading() == "82%", "claude quota meter matched and warning");
+            var awsMeter = hub.GetGeneralMeter(0);
+            Assert(awsMeter != null && awsMeter.FormatReading() == "$46/$200", "spend meter formatted: " + awsMeter?.FormatReading());
+
+            var poolFrame = KeyFace.RenderControl(ControlDeck.ModelPool("claude", reloaded.GetPool("claude"), claudeMeter), 116, 116);
+            Assert(poolFrame.Texts.Any(t => t.Text == "Claude") && poolFrame.Texts.Any(t => t.Text.Contains("82%")),
+                "pool key renders embedded quota reading");
+
+            Directory.Delete(root, true);
+        }
+
+        private static void GracefulStopArmingAndCustomTtl()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "agentpad-stop-" + Guid.NewGuid().ToString("N"));
+            var slotsDir = Path.Combine(root, "slots");
+            Directory.CreateDirectory(slotsDir);
+            var now = 1000.0;
+
+            File.WriteAllText(Path.Combine(slotsDir, "batch1.json"),
+                "{\"tool\":\"codex\",\"kind\":\"session\",\"session\":\"batch1\",\"name\":\"cargo-check\",\"state\":\"running\",\"detail\":\"building\",\"ttl\":120,\"ts\":1000,\"since\":980,\"beats\":[1000]}");
+
+            var hub = new AgentHub(new SlotStore(slotsDir, () => (Int64)now, _ => true), () => now, idleSeconds: () => 0);
+            hub.Refresh();
+            Assert(!hub.GetTile(0).Agent.IsStale(1119), "not stale before custom 120s TTL");
+            Assert(hub.GetTile(0).Agent.IsStale(1120), "stale at custom 120s TTL");
+
+            // Arm graceful stop on Page 3, then tap the agent key on Page 1 -> sets stop_requested=true and shows STOPPING.
+            Assert(hub.ArmOrRequestStop() && hub.IsStopArmed, "stop armed");
+            hub.Press(0);
+            Assert(!hub.IsStopArmed && hub.GetTile(0).Agent.StopRequested, "tapping agent sets stop_requested");
+            var texts = hub.Render(0, 116, 116).Texts.Select(t => t.Text).ToList();
+            Assert(texts.Contains("STOPPING"), "display shows STOPPING badge: " + String.Join(" | ", texts));
+
+            Directory.Delete(root, true);
+        }
+
+        private static void StickyAlertsStayUntilHumanAcknowledge()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "agentpad-alert-" + Guid.NewGuid().ToString("N"));
+            var slotsDir = Path.Combine(root, "slots");
+            Directory.CreateDirectory(slotsDir);
+            var now = 2000.0;
+
+            var alertPath = Path.Combine(slotsDir, "inc-5615.json");
+            File.WriteAllText(alertPath,
+                "{\"tool\":\"alert\",\"kind\":\"session\",\"session\":\"inc-5615\",\"name\":\"ALERT\",\"state\":\"error\",\"detail\":\"main is broken (#5615)\",\"sticky\":true,\"alert_level\":\"red\",\"acknowledged\":false,\"ts\":2000,\"since\":2000,\"beats\":[]}");
+
+            var hub = new AgentHub(new SlotStore(slotsDir, () => (Int64)now, _ => true), () => now, idleSeconds: () => 0);
+            // Advance 30 minutes (well past normal 3-minute ErrorTtl): sticky alert must still be on the pad!
+            now = 3800.0;
+            hub.Refresh();
+            Assert(hub.GetTile(0).Kind == TileKind.Agent && hub.GetTile(0).Agent.IsUnacknowledgedAlert, "sticky alert survives past ErrorTtl");
+            Assert(hub.ClearFinished() == 0 && File.Exists(alertPath), "ClearFinished does not wipe unacknowledged sticky alert");
+
+            var alertTexts = hub.Render(0, 116, 116).Texts.Select(t => t.Text).ToList();
+            Assert(alertTexts.Contains("ALERT") && alertTexts.Any(t => t.Contains("tap to ack")),
+                "sticky alert renders ALERT pill and ack hint: " + String.Join(" | ", alertTexts));
+
+            // Physical press acknowledges the alert.
+            hub.Press(0);
+            Assert(hub.GetTile(0).Agent.Acknowledged, "alert marked acknowledged on board");
+            using (var doc = JsonDocument.Parse(File.ReadAllText(alertPath)))
+            {
+                Assert(doc.RootElement.GetProperty("acknowledged").GetBoolean()
+                    && doc.RootElement.GetProperty("acknowledged_by").GetString() == "key",
+                    "acknowledged persisted to disk");
+            }
+
+            // After 60s (> DoneSeconds=45s), the green box clears off the keypad, while the JSON stays on disk for the agent to read!
+            now = 3865.0;
+            hub.Refresh();
+            Assert(hub.GetTile(0).Kind != TileKind.Agent && File.Exists(alertPath),
+                "acknowledged alert frees keypad slot after 45s while keeping acknowledged=true file for agent polling");
+
+            Directory.Delete(root, true);
+        }
+
+        private static void OpenTargetValidationBlocksInjectionAndExecutables()
+        {
+            Assert(TerminalFocus.IsSafeOpenTarget("http://127.0.0.1:8765/tasks/engine-5637"), "local http dashboard allowed");
+            Assert(TerminalFocus.IsSafeOpenTarget("https://github.com/example/repo/pull/42"), "https PR allowed");
+
+            var tmpDir = Path.Combine(Path.GetTempPath(), "agentpad-open-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tmpDir);
+            var logFile = Path.Combine(tmpDir, "build.log");
+            var shFile = Path.Combine(tmpDir, "run.sh");
+            File.WriteAllText(logFile, "ok\n");
+            File.WriteAllText(shFile, "#!/bin/sh\n");
+
+            Assert(TerminalFocus.IsSafeOpenTarget(logFile), "existing rooted .log file allowed");
+            Assert(!TerminalFocus.IsSafeOpenTarget(shFile), "executable script extension blocked");
+            Assert(!TerminalFocus.IsSafeOpenTarget("-a Calculator"), "flag injection blocked");
+            Assert(!TerminalFocus.IsSafeOpenTarget("javascript:alert(1)"), "javascript scheme blocked");
+            Assert(!TerminalFocus.IsSafeOpenTarget("file:///etc/passwd"), "file:// URI scheme blocked");
+            Assert(!TerminalFocus.IsSafeOpenTarget("relative/build.log"), "relative path blocked");
+            Assert(!TerminalFocus.IsSafeOpenTarget("http://127.0.0.1:8765/\nbad"), "control chars blocked");
+
+            Directory.Delete(tmpDir, true);
+        }
+
+        private static void ElapsedTimeAndWaitingSubagentCountOnDisplay()
+        {
+            const Double Now = 5000;
+            // Running for 18 minutes (1080s) WITH progress=64% shows BOTH "18m" and "64%".
+            var running = AgentRecord.Parse("r18",
+                "{\"tool\":\"codex\",\"kind\":\"session\",\"session\":\"r18\",\"name\":\"engine-5637\",\"state\":\"running\",\"detail\":\"compiling\",\"progress\":64,\"open\":\"http://127.0.0.1:8765/tasks/engine-5637\",\"ts\":4998,\"since\":3920,\"beats\":[4998]}");
+            var rTexts = KeyFace.Render(new Tile { Kind = TileKind.Agent, Agent = running }, 116, 116, Now).Texts.Select(t => t.Text).ToList();
+            Assert(rTexts.Contains("18m") && rTexts.Contains("64%") && rTexts.Contains("↗"),
+                "running key with progress and --open shows 18m, 64%, and link badge: " + String.Join(" | ", rTexts));
+
+            // Waiting for 4 minutes (240s) shows "wait 4m".
+            var waiting = AgentRecord.Parse("w4",
+                "{\"tool\":\"claude\",\"kind\":\"session\",\"session\":\"w4\",\"name\":\"deploy-gate\",\"state\":\"needs_you\",\"detail\":\"approve?\",\"ts\":4760,\"since\":4760,\"beats\":[4760]}");
+            var wTexts = KeyFace.Render(new Tile { Kind = TileKind.Agent, Agent = waiting }, 116, 116, Now).Texts.Select(t => t.Text).ToList();
+            Assert(wTexts.Contains("wait 4m"), "amber key shows wait 4m: " + String.Join(" | ", wTexts));
+
+            // Parent with 3 sub-agents (1 waiting) shows "└ 3 sub · 1 wait".
+            var parent = AgentRecord.Parse("p3",
+                "{\"tool\":\"codex\",\"kind\":\"session\",\"session\":\"p3\",\"name\":\"swarm-run\",\"state\":\"running\",\"detail\":\"coordinating\",\"ts\":4999,\"since\":4800,\"beats\":[4999]}");
+            parent.Subagents.AddRange(new[]
+            {
+                AgentRecord.Parse("p3--1", "{\"tool\":\"codex\",\"kind\":\"subagent\",\"parent_id\":\"p3\",\"role\":\"security-auditor\",\"state\":\"needs_you\",\"ts\":4990,\"since\":4900}"),
+                AgentRecord.Parse("p3--2", "{\"tool\":\"codex\",\"kind\":\"subagent\",\"parent_id\":\"p3\",\"role\":\"test-runner\",\"state\":\"running\",\"ts\":4995,\"since\":4910}"),
+                AgentRecord.Parse("p3--3", "{\"tool\":\"codex\",\"kind\":\"subagent\",\"parent_id\":\"p3\",\"role\":\"doc-writer\",\"state\":\"running\",\"ts\":4996,\"since\":4920}"),
+            });
+            var pTexts = KeyFace.Render(new Tile { Kind = TileKind.Agent, Agent = parent }, 116, 116, Now).Texts.Select(t => t.Text).ToList();
+            Assert(pTexts.Contains("└ 3 sub · 1 wait"), "parent shows subagent count and waiting count: " + String.Join(" | ", pTexts));
+        }
+
+        private static void NewCatShowsRenderAcrossGridAndRotateInChoreographer()
+        {
+            var tile = Tile.Empty;
+
+            // 1. Verify LaserChase, CatNapPile, and Peekaboo draw ink across multiple keys on the 3x3 pad.
+            foreach (var (kind, sampleTimes) in new[]
+            {
+                (ShowKind.LaserChase, new[] { 1.4, 5.0 }),
+                (ShowKind.CatNapPile, new[] { 3.2 }),
+                (ShowKind.Peekaboo, new[] { 1.0, 2.6 }),
+            })
+            {
+                var dur = Choreographer.DurationOf(kind);
+                Assert(dur > 4.5, $"{kind} has valid duration: {dur}");
+                var show = new Show(kind, 1000, dur, 42);
+                foreach (var dt in sampleTimes)
+                {
+                    var inkedKeys = 0;
+                    for (var k = 0; k < 9; k++)
+                    {
+                        var frame = KeyFace.Render(tile, 116, 116, 1000 + dt, show, k);
+                        Assert(frame.Animated, $"{kind} marks key {k} animated");
+                        if (frame.OverlayPng != null && frame.OverlayPng.Length > 100)
+                        {
+                            inkedKeys++;
+                        }
+                    }
+
+                    Assert(inkedKeys >= 2, $"{kind} at t+{dt}s draws across multiple keys (got {inkedKeys})");
+                }
+            }
+
+            // 2. Verify zero heap allocations inside Whimsy vector cat show renderers after JIT warmup.
+            using (var c = new Canvas(116, 116))
+            {
+                Whimsy.LaserChasePad(c, 1.0, 145, 145, 2.2, 5.8);
+                Whimsy.CatNapPilePad(c, 1.0, 145, 145, 3.0, 7.6);
+                Whimsy.PeekabooPad(c, 1.0, 145, 145, 2.5, 5.4);
+                Whimsy.Campfire(c, 58, 96, 1.0, 100.5, 0.8, new Int64[] { 100 });
+                Whimsy.SleepingCat(c, 58, 96, 1.0, 100.5, false, Theme.NeedsYou);
+
+                var before = GC.GetAllocatedBytesForCurrentThread();
+                Whimsy.LaserChasePad(c, 1.0, 145, 145, 2.4, 5.8);
+                Whimsy.CatNapPilePad(c, 1.0, 145, 145, 3.2, 7.6);
+                Whimsy.PeekabooPad(c, 1.0, 145, 145, 2.7, 5.4);
+                Whimsy.Campfire(c, 58, 96, 1.0, 100.6, 0.8, Array.Empty<Int64>());
+                Whimsy.SleepingCat(c, 58, 96, 1.0, 100.6, true, Theme.Urgent);
+                var alloc = GC.GetAllocatedBytesForCurrentThread() - before;
+                Assert(alloc == 0, $"Whimsy cat & campfire renderers allocate 0 heap bytes per frame (allocated {alloc} B)");
+            }
+
+            // 3. Verify Choreographer rotates into LaserChase and Peekaboo on extended running sessions and idle mode.
+            var ch = new Choreographer(7);
+            var b = new Board();
+            b.Update(new[] { A("run1", AgentState.Running) }, 1000);
+            var seenRunning = new HashSet<ShowKind>();
+            Double clock = 1000;
+            ch.Update(b.Tiles, clock);
+            for (var step = 0; step < 5; step++)
+            {
+                clock += Choreographer.RunningMaxGap + 20;
+                ch.Update(b.Tiles, clock);
+                if (ch.Current != null)
+                {
+                    seenRunning.Add(ch.Current.Kind);
+                    clock += ch.Current.Duration + 1;
+                    ch.Update(b.Tiles, clock);
+                }
+            }
+
+            Assert(seenRunning.Contains(ShowKind.GiantCat)
+                && seenRunning.Contains(ShowKind.LaserChase)
+                && seenRunning.Contains(ShowKind.Peekaboo),
+                "running choreographer visits with GiantCat, LaserChase, and Peekaboo: " + String.Join(",", seenRunning));
+
+            var idleCh = new Choreographer(9);
+            var emptyBoard = new Board();
+            emptyBoard.Update(Array.Empty<AgentRecord>(), 5000);
+            var seenIdle = new HashSet<ShowKind>();
+            Double idleClock = 5000;
+            for (var step = 0; step < 5; step++)
+            {
+                idleCh.Update(emptyBoard.Tiles, idleClock, idleShowsEnabled: true, systemIdleSeconds: 300, idleThresholdSeconds: 120);
+                if (idleCh.Current != null)
+                {
+                    seenIdle.Add(idleCh.Current.Kind);
+                    idleClock += idleCh.Current.Duration + Choreographer.IdleMaxGap + 5;
+                    idleCh.Update(emptyBoard.Tiles, idleClock, idleShowsEnabled: true, systemIdleSeconds: 300, idleThresholdSeconds: 120);
+                }
+            }
+
+            Assert(seenIdle.Contains(ShowKind.CatNapPile) && seenIdle.Contains(ShowKind.LaserChase),
+                "idle choreographer rotates through CatNapPile and LaserChase: " + String.Join(",", seenIdle));
+        }
+
+        private static void SettledFileCachesSkipRedundantDiskParsesAndInvalidateOnEdit()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "agentpad-cache-" + Guid.NewGuid().ToString("N"));
+            var slotsDir = Path.Combine(root, "slots");
+            var metersDir = Path.Combine(root, "meters");
+            Directory.CreateDirectory(slotsDir);
+            Directory.CreateDirectory(metersDir);
+            try
+            {
+                Int64 now = 2000;
+                var slotStore = new SlotStore(slotsDir, () => now, _ => true);
+                var steeringStore = new SteeringStore(root);
+                var meterStore = new MeterStore(root, () => now);
+
+                var slotPath = Path.Combine(slotsDir, "s1.json");
+                File.WriteAllText(slotPath, "{\"tool\":\"codex\",\"kind\":\"session\",\"session\":\"s1\",\"name\":\"worker-1\",\"state\":\"running\",\"detail\":\"building\",\"ts\":1995,\"since\":1990,\"beats\":[1995]}");
+                File.SetLastWriteTimeUtc(slotPath, DateTime.UtcNow.AddSeconds(-5));
+
+                var meterPath = Path.Combine(metersDir, "claude-quota.json");
+                File.WriteAllText(meterPath, "{\"name\":\"claude-quota\",\"value\":72,\"max\":100,\"warn\":80,\"ts\":1995}");
+                File.SetLastWriteTimeUtc(meterPath, DateTime.UtcNow.AddSeconds(-5));
+
+                steeringStore.StepMode(1); // writes mode.json
+                var modePath = Path.Combine(root, "mode.json");
+                File.SetLastWriteTimeUtc(modePath, DateTime.UtcNow.AddSeconds(-5));
+
+                // First load populates caches; second load hits settled caches without re-reading disk.
+                var r1 = slotStore.Load();
+                Assert(r1.Count == 1 && r1[0].Detail == "building", "initial slot load");
+                // Mutating returned record must not pollute cached prototype.
+                r1[0].State = AgentState.Error;
+                r1[0].Beats.Add(9999);
+
+                var hitsBefore = slotStore.CacheHits;
+                var r2 = slotStore.Load();
+                Assert(slotStore.CacheHits == hitsBefore + 1, "settled slot file hit cache");
+                Assert(r2[0].State == AgentState.Running && !r2[0].Beats.Contains(9999), "CloneForApply isolates cached record");
+
+                // Updating the slot file invalidates the cache immediately.
+                File.WriteAllText(slotPath, "{\"tool\":\"codex\",\"kind\":\"session\",\"session\":\"s1\",\"name\":\"worker-1\",\"state\":\"done\",\"detail\":\"shipped\",\"ts\":1999,\"since\":1999}");
+                var r3 = slotStore.Load();
+                Assert(r3.Count == 1 && r3[0].State == AgentState.Done && r3[0].Detail == "shipped", "updated slot invalidates cache");
+
+                // MeterStore and SteeringStore also hit cache on settled files and invalidate on update.
+                meterStore.Load();
+                var mHits = meterStore.CacheHits;
+                var m2 = meterStore.Load();
+                Assert(meterStore.CacheHits == mHits + 1 && Math.Abs(m2[0].Value - 72) < 0.01, "settled meter hit cache");
+
+                steeringStore.Load();
+                var sHits = steeringStore.CacheHits;
+                var st2 = steeringStore.Load();
+                Assert(steeringStore.CacheHits == sHits + 1 && st2.Mode == "autopilot", "settled steering hit cache: " + st2.Mode);
+                steeringStore.TogglePaused();
+                Assert(steeringStore.Load().Paused, "SaveUnlocked invalidates steering cache");
+            }
+            finally
+            {
+                Directory.Delete(root, true);
+            }
+        }
     }
 
     /// <summary>Writes frames of a scripted scenario for tools/preview.py to turn into a GIF and contact sheet.</summary>
@@ -1021,6 +1634,9 @@ namespace AgentPad.Tests
             Scene("giant", t => (Busy(t), new Show(ShowKind.GiantCat, T0, 7.2, 7)), T0, T0 + 7.2, 12);
             var paradeDur = Choreographer.DurationOf(ShowKind.CatParade);
             Scene("parade", t => (Busy(t), new Show(ShowKind.CatParade, T0, paradeDur, 7)), T0, T0 + paradeDur, 12);
+            Scene("laser", t => (Busy(t), new Show(ShowKind.LaserChase, T0, 5.8, 7)), T0, T0 + 5.8, 12);
+            Scene("cuddle", t => (Busy(t), new Show(ShowKind.CatNapPile, T0, 7.6, 7)), T0, T0 + 7.6, 12);
+            Scene("peekaboo", t => (Busy(t), new Show(ShowKind.Peekaboo, T0, 5.4, 7)), T0, T0 + 5.4, 12);
             Scene("star", t => (Busy(t), new Show(ShowKind.ShootingStar, T0, 2.8, 7)), T0, T0 + 2.8, 15);
             Scene("confetti", t => (Busy(t).Select(r => { r.State = AgentState.Done; r.Since = (Int64)T0; return r; }).ToList(),
                 new Show(ShowKind.Confetti, T0, 4.2, 7)), T0, T0 + 4.2, 12);

@@ -21,6 +21,7 @@ namespace AgentPad.Core
             this.A = a;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Rgba Hex(String hex)
         {
             var span = hex.AsSpan();
@@ -29,9 +30,26 @@ namespace AgentPad.Core
                 span = span.Slice(1);
             }
 
+            if (span.Length == 6)
+            {
+                var r = (Nibble(span[0]) << 4) | Nibble(span[1]);
+                var g = (Nibble(span[2]) << 4) | Nibble(span[3]);
+                var b = (Nibble(span[4]) << 4) | Nibble(span[5]);
+                if ((r | g | b) >= 0)
+                {
+                    return new Rgba((Byte)r, (Byte)g, (Byte)b);
+                }
+            }
+
             var v = UInt32.Parse(span, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture);
             return new Rgba((Byte)(v >> 16), (Byte)(v >> 8), (Byte)v);
         }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Int32 Nibble(Char c) =>
+            (UInt32)(c - '0') <= 9 ? c - '0' :
+            (UInt32)(c - 'A') <= 5 ? c - 'A' + 10 :
+            (UInt32)(c - 'a') <= 5 ? c - 'a' + 10 : -1;
 
         public Rgba WithAlpha(Double a) => new Rgba(this.R, this.G, this.B, (Byte)Math.Round(Math.Clamp(a, 0, 1) * 255));
 
@@ -373,8 +391,51 @@ namespace AgentPad.Core
                     continue;
                 }
 
+                var maxDx = Math.Sqrt(rOuter2 - dy2);
+                var rowX0 = Math.Max(ix0, (Int32)Math.Ceiling(cx - maxDx - 0.5));
+                var rowX1 = Math.Min(ix1, (Int32)Math.Floor(cx + maxDx - 0.5));
+                if (rowX0 > rowX1)
+                {
+                    continue;
+                }
+
                 var rowOff = py * stride;
-                for (var px = ix0; px <= ix1; px++)
+                if (dy2 < rInner2)
+                {
+                    var innerDx = Math.Sqrt(rInner2 - dy2);
+                    var solidX0 = Math.Max(rowX0, (Int32)Math.Ceiling(cx - innerDx - 0.5));
+                    var solidX1 = Math.Min(rowX1, (Int32)Math.Floor(cx + innerDx - 0.5));
+                    if (solidX0 <= solidX1)
+                    {
+                        for (var px = rowX0; px < solidX0; px++)
+                        {
+                            var dx = (px + 0.5) - cx;
+                            var d = Math.Sqrt((dx * dx) + dy2) - r;
+                            var sa = (Int32)(((0.5 - d) * ca) + 0.5);
+                            if (sa > 0)
+                            {
+                                this.BlendPixel(pxBuf, (rowOff + px) * 4, c.R, c.G, c.B, sa);
+                            }
+                        }
+
+                        this.BlendSpan(pxBuf, (rowOff + solidX0) * 4, (solidX1 - solidX0) + 1, c.R, c.G, c.B, ca);
+
+                        for (var px = solidX1 + 1; px <= rowX1; px++)
+                        {
+                            var dx = (px + 0.5) - cx;
+                            var d = Math.Sqrt((dx * dx) + dy2) - r;
+                            var sa = (Int32)(((0.5 - d) * ca) + 0.5);
+                            if (sa > 0)
+                            {
+                                this.BlendPixel(pxBuf, (rowOff + px) * 4, c.R, c.G, c.B, sa);
+                            }
+                        }
+
+                        continue;
+                    }
+                }
+
+                for (var px = rowX0; px <= rowX1; px++)
                 {
                     var dx = (px + 0.5) - cx;
                     var d2 = (dx * dx) + dy2;
@@ -383,17 +444,7 @@ namespace AgentPad.Core
                         continue;
                     }
 
-                    Int32 sa;
-                    if (d2 <= rInner2)
-                    {
-                        sa = ca;
-                    }
-                    else
-                    {
-                        var d = Math.Sqrt(d2) - r;
-                        sa = (Int32)(((0.5 - d) * ca) + 0.5);
-                    }
-
+                    var sa = d2 <= rInner2 ? ca : (Int32)(((0.5 - (Math.Sqrt(d2) - r)) * ca) + 0.5);
                     if (sa > 0)
                     {
                         this.BlendPixel(pxBuf, (rowOff + px) * 4, c.R, c.G, c.B, sa);
@@ -437,9 +488,28 @@ namespace AgentPad.Core
                     continue;
                 }
 
-                var rowOff = py * stride;
-                for (var px = ix0; px <= ix1; px++)
+                var maxDx = Math.Sqrt(rOuter2 - dy2);
+                var rowX0 = Math.Max(ix0, (Int32)Math.Ceiling(cx - maxDx - 0.5));
+                var rowX1 = Math.Min(ix1, (Int32)Math.Floor(cx + maxDx - 0.5));
+                var holeX0 = 1;
+                var holeX1 = 0;
+                if (dy2 < rInner2)
                 {
+                    var innerDx = Math.Sqrt(rInner2 - dy2);
+                    holeX0 = (Int32)Math.Ceiling(cx - innerDx - 0.5);
+                    holeX1 = (Int32)Math.Floor(cx + innerDx - 0.5);
+                }
+
+                var skipHole = holeX0 <= holeX1;
+                var rowOff = py * stride;
+                for (var px = rowX0; px <= rowX1; px++)
+                {
+                    if (skipHole && px >= holeX0 && px <= holeX1)
+                    {
+                        px = holeX1;
+                        continue;
+                    }
+
                     var dx = (px + 0.5) - cx;
                     var d2 = (dx * dx) + dy2;
                     if (d2 >= rOuter2 || d2 <= rInner2)
@@ -499,8 +569,51 @@ namespace AgentPad.Core
                     continue;
                 }
 
+                var maxDx = rx * Math.Sqrt(outerN2 - ny2);
+                var rowX0 = Math.Max(ix0, (Int32)Math.Ceiling(cx - maxDx - 0.5));
+                var rowX1 = Math.Min(ix1, (Int32)Math.Floor(cx + maxDx - 0.5));
+                if (rowX0 > rowX1)
+                {
+                    continue;
+                }
+
                 var rowOff = py * stride;
-                for (var px = ix0; px <= ix1; px++)
+                if (ny2 < innerN2)
+                {
+                    var innerDx = rx * Math.Sqrt(innerN2 - ny2);
+                    var solidX0 = Math.Max(rowX0, (Int32)Math.Ceiling(cx - innerDx - 0.5));
+                    var solidX1 = Math.Min(rowX1, (Int32)Math.Floor(cx + innerDx - 0.5));
+                    if (solidX0 <= solidX1)
+                    {
+                        for (var px = rowX0; px < solidX0; px++)
+                        {
+                            var nx = ((px + 0.5) - cx) * invRx;
+                            var d = (Math.Sqrt((nx * nx) + ny2) - 1.0) * minR;
+                            var sa = (Int32)(((0.5 - d) * ca) + 0.5);
+                            if (sa > 0)
+                            {
+                                this.BlendPixel(pxBuf, (rowOff + px) * 4, c.R, c.G, c.B, sa);
+                            }
+                        }
+
+                        this.BlendSpan(pxBuf, (rowOff + solidX0) * 4, (solidX1 - solidX0) + 1, c.R, c.G, c.B, ca);
+
+                        for (var px = solidX1 + 1; px <= rowX1; px++)
+                        {
+                            var nx = ((px + 0.5) - cx) * invRx;
+                            var d = (Math.Sqrt((nx * nx) + ny2) - 1.0) * minR;
+                            var sa = (Int32)(((0.5 - d) * ca) + 0.5);
+                            if (sa > 0)
+                            {
+                                this.BlendPixel(pxBuf, (rowOff + px) * 4, c.R, c.G, c.B, sa);
+                            }
+                        }
+
+                        continue;
+                    }
+                }
+
+                for (var px = rowX0; px <= rowX1; px++)
                 {
                     var nx = ((px + 0.5) - cx) * invRx;
                     var n2 = (nx * nx) + ny2;
@@ -509,17 +622,7 @@ namespace AgentPad.Core
                         continue;
                     }
 
-                    Int32 sa;
-                    if (n2 <= innerN2)
-                    {
-                        sa = ca;
-                    }
-                    else
-                    {
-                        var d = (Math.Sqrt(n2) - 1.0) * minR;
-                        sa = (Int32)(((0.5 - d) * ca) + 0.5);
-                    }
-
+                    var sa = n2 <= innerN2 ? ca : (Int32)(((0.5 - ((Math.Sqrt(n2) - 1.0) * minR)) * ca) + 0.5);
                     if (sa > 0)
                     {
                         this.BlendPixel(pxBuf, (rowOff + px) * 4, c.R, c.G, c.B, sa);
@@ -528,10 +631,60 @@ namespace AgentPad.Core
             }
         }
 
+        private readonly record struct PolyEdge(Double Ax, Double Ay, Double Ex, Double Ey, Double InvLen2, Double MinX, Double MinY, Double MaxX, Double MaxY);
+
         /// <summary>Fills any simple polygon (convex or not).</summary>
         public void FillPolygon(IReadOnlyList<(Double x, Double y)> v, Rgba c)
         {
+            if (v == null || v.Count < 3)
+            {
+                return;
+            }
+
+            if (v is List<(Double x, Double y)> list)
+            {
+                this.FillPolygon(CollectionsMarshal.AsSpan(list), c);
+                return;
+            }
+
+            if (v is (Double x, Double y)[] arr)
+            {
+                this.FillPolygon(arr.AsSpan(), c);
+                return;
+            }
+
             var n = v.Count;
+            if (n <= 64)
+            {
+                Span<(Double x, Double y)> buf = stackalloc (Double x, Double y)[n];
+                for (var i = 0; i < n; i++)
+                {
+                    buf[i] = v[i];
+                }
+
+                this.FillPolygon(buf, c);
+                return;
+            }
+
+            var rented = ArrayPool<(Double x, Double y)>.Shared.Rent(n);
+            try
+            {
+                for (var i = 0; i < n; i++)
+                {
+                    rented[i] = v[i];
+                }
+
+                this.FillPolygon(rented.AsSpan(0, n), c);
+            }
+            finally
+            {
+                ArrayPool<(Double x, Double y)>.Shared.Return(rented);
+            }
+        }
+
+        public void FillPolygon(ReadOnlySpan<(Double x, Double y)> v, Rgba c)
+        {
+            var n = v.Length;
             var ca = this.EffectiveAlpha255(c);
             if (n < 3 || ca <= 0)
             {
@@ -539,38 +692,51 @@ namespace AgentPad.Core
             }
 
             Double x0 = Double.MaxValue, y0 = Double.MaxValue, x1 = Double.MinValue, y1 = Double.MinValue;
-            var arr = ArrayPool<(Double x, Double y)>.Shared.Rent(n);
-            var edges = ArrayPool<(Double ex, Double ey, Double invLen2, Double minX, Double minY, Double maxX, Double maxY)>.Shared.Rent(n);
+            for (var i = 0; i < n; i++)
+            {
+                var pt = v[i];
+                if (pt.x < x0) x0 = pt.x;
+                if (pt.y < y0) y0 = pt.y;
+                if (pt.x > x1) x1 = pt.x;
+                if (pt.y > y1) y1 = pt.y;
+            }
+
+            if (x1 < -1 || y1 < -1 || x0 > this.Width + 1 || y0 > this.Height + 1)
+            {
+                return;
+            }
+
+            PolyEdge[] rentedEdges = null;
+            Int32[] rentedIdx = null;
+            Span<PolyEdge> edges = n <= 64
+                ? stackalloc PolyEdge[n]
+                : (rentedEdges = ArrayPool<PolyEdge>.Shared.Rent(n)).AsSpan(0, n);
+            Span<Int32> crossEdges = n <= 64
+                ? stackalloc Int32[n]
+                : (rentedIdx = ArrayPool<Int32>.Shared.Rent(n * 2)).AsSpan(0, n);
+            Span<Int32> bandEdges = n <= 64
+                ? stackalloc Int32[n]
+                : rentedIdx.AsSpan(n, n);
+
             try
             {
-                for (var i = 0; i < n; i++)
-                {
-                    var pt = v[i];
-                    arr[i] = pt;
-                    if (pt.x < x0) x0 = pt.x;
-                    if (pt.y < y0) y0 = pt.y;
-                    if (pt.x > x1) x1 = pt.x;
-                    if (pt.y > y1) y1 = pt.y;
-                }
-
-                if (x1 < -1 || y1 < -1 || x0 > this.Width + 1 || y0 > this.Height + 1)
-                {
-                    return;
-                }
-
                 for (Int32 i = 0, j = n - 1; i < n; j = i, i++)
                 {
-                    var ex = arr[j].x - arr[i].x;
-                    var ey = arr[j].y - arr[i].y;
+                    var ai = v[i];
+                    var aj = v[j];
+                    var ex = aj.x - ai.x;
+                    var ey = aj.y - ai.y;
                     var len2 = (ex * ex) + (ey * ey);
-                    edges[i] = (
+                    edges[i] = new PolyEdge(
+                        ai.x,
+                        ai.y,
                         ex,
                         ey,
                         len2 <= 1e-9 ? 0.0 : 1.0 / len2,
-                        Math.Min(arr[i].x, arr[j].x) - 0.55,
-                        Math.Min(arr[i].y, arr[j].y) - 0.55,
-                        Math.Max(arr[i].x, arr[j].x) + 0.55,
-                        Math.Max(arr[i].y, arr[j].y) + 0.55);
+                        Math.Min(ai.x, aj.x) - 0.55,
+                        Math.Min(ai.y, aj.y) - 0.55,
+                        Math.Max(ai.x, aj.x) + 0.55,
+                        Math.Max(ai.y, aj.y) + 0.55);
                 }
 
                 var ix0 = Math.Max(0, (Int32)Math.Floor(x0 - 1));
@@ -583,36 +749,56 @@ namespace AgentPad.Core
                 for (var py = iy0; py <= iy1; py++)
                 {
                     var fy = py + 0.5;
+                    var crossCount = 0;
+                    var bandCount = 0;
+                    for (Int32 i = 0, j = n - 1; i < n; j = i, i++)
+                    {
+                        var yi = v[i].y;
+                        var yj = v[j].y;
+                        if ((fy >= yi && fy < yj) || (fy < yi && fy >= yj))
+                        {
+                            crossEdges[crossCount++] = i;
+                        }
+
+                        var e = edges[i];
+                        if (fy >= e.MinY && fy <= e.MaxY)
+                        {
+                            bandEdges[bandCount++] = i;
+                        }
+                    }
+
+                    if (crossCount == 0 && bandCount == 0)
+                    {
+                        continue;
+                    }
+
                     var rowOff = py * stride;
                     for (var px = ix0; px <= ix1; px++)
                     {
                         var fx = px + 0.5;
-                        var d2 = 1.0; // Only distances < 0.25 (d < 0.5) affect anti-aliased edge coverage.
                         var inside = false;
-                        for (Int32 i = 0, j = n - 1; i < n; j = i, i++)
+                        for (var k = 0; k < crossCount; k++)
                         {
-                            var yi = arr[i].y;
-                            var yj = arr[j].y;
-                            var e = edges[i];
-                            if ((fy >= yi && fy < yj) || (fy < yi && fy >= yj))
+                            var e = edges[crossEdges[k]];
+                            var wx = fx - e.Ax;
+                            var wy = fy - e.Ay;
+                            if ((fy >= e.Ay) == ((e.Ex * wy) > (e.Ey * wx)))
                             {
-                                var wx = fx - arr[i].x;
-                                var wy = fy - yi;
-                                var c1 = fy >= yi;
-                                var c3 = (e.ex * wy) > (e.ey * wx);
-                                if (c1 == c3)
-                                {
-                                    inside = !inside;
-                                }
+                                inside = !inside;
                             }
+                        }
 
-                            if (fx >= e.minX && fx <= e.maxX && fy >= e.minY && fy <= e.maxY)
+                        var d2 = 1.0; // Only distances < 0.25 (d < 0.5) affect anti-aliased edge coverage.
+                        for (var k = 0; k < bandCount; k++)
+                        {
+                            var e = edges[bandEdges[k]];
+                            if (fx >= e.MinX && fx <= e.MaxX)
                             {
-                                var wx = fx - arr[i].x;
-                                var wy = fy - yi;
-                                var h = e.invLen2 == 0.0 ? 0.0 : Math.Clamp(((wx * e.ex) + (wy * e.ey)) * e.invLen2, 0, 1);
-                                var bx = wx - (e.ex * h);
-                                var by = wy - (e.ey * h);
+                                var wx = fx - e.Ax;
+                                var wy = fy - e.Ay;
+                                var h = e.InvLen2 == 0.0 ? 0.0 : Math.Clamp(((wx * e.Ex) + (wy * e.Ey)) * e.InvLen2, 0, 1);
+                                var bx = wx - (e.Ex * h);
+                                var by = wy - (e.Ey * h);
                                 var segD2 = (bx * bx) + (by * by);
                                 if (segD2 < d2)
                                 {
@@ -626,17 +812,9 @@ namespace AgentPad.Core
                             continue;
                         }
 
-                        Int32 sa;
-                        if (inside && d2 >= 0.25)
-                        {
-                            sa = ca;
-                        }
-                        else
-                        {
-                            var sd = (inside ? -1.0 : 1.0) * Math.Sqrt(d2);
-                            sa = (Int32)(((0.5 - sd) * ca) + 0.5);
-                        }
-
+                        var sa = (inside && d2 >= 0.25)
+                            ? ca
+                            : (Int32)(((0.5 - ((inside ? -1.0 : 1.0) * Math.Sqrt(d2))) * ca) + 0.5);
                         if (sa > 0)
                         {
                             this.BlendPixel(pxBuf, (rowOff + px) * 4, c.R, c.G, c.B, sa);
@@ -646,8 +824,15 @@ namespace AgentPad.Core
             }
             finally
             {
-                ArrayPool<(Double x, Double y)>.Shared.Return(arr);
-                ArrayPool<(Double ex, Double ey, Double invLen2, Double minX, Double minY, Double maxX, Double maxY)>.Shared.Return(edges);
+                if (rentedEdges != null)
+                {
+                    ArrayPool<PolyEdge>.Shared.Return(rentedEdges);
+                }
+
+                if (rentedIdx != null)
+                {
+                    ArrayPool<Int32>.Shared.Return(rentedIdx);
+                }
             }
         }
 
@@ -735,7 +920,55 @@ namespace AgentPad.Core
 
         public void Polyline(IReadOnlyList<(Double x, Double y)> pts, Double width, Rgba c)
         {
+            if (pts == null || pts.Count < 2)
+            {
+                return;
+            }
+
+            if (pts is List<(Double x, Double y)> list)
+            {
+                this.Polyline(CollectionsMarshal.AsSpan(list), width, c);
+                return;
+            }
+
+            if (pts is (Double x, Double y)[] arr)
+            {
+                this.Polyline(arr.AsSpan(), width, c);
+                return;
+            }
+
             var n = pts.Count;
+            if (n <= 64)
+            {
+                Span<(Double x, Double y)> buf = stackalloc (Double x, Double y)[n];
+                for (var i = 0; i < n; i++)
+                {
+                    buf[i] = pts[i];
+                }
+
+                this.Polyline(buf, width, c);
+                return;
+            }
+
+            var rented = ArrayPool<(Double x, Double y)>.Shared.Rent(n);
+            try
+            {
+                for (var i = 0; i < n; i++)
+                {
+                    rented[i] = pts[i];
+                }
+
+                this.Polyline(rented.AsSpan(0, n), width, c);
+            }
+            finally
+            {
+                ArrayPool<(Double x, Double y)>.Shared.Return(rented);
+            }
+        }
+
+        public void Polyline(ReadOnlySpan<(Double x, Double y)> pts, Double width, Rgba c)
+        {
+            var n = pts.Length;
             var ca = this.EffectiveAlpha255(c);
             if (n < 2 || ca <= 0 || width <= 0)
             {
@@ -749,40 +982,50 @@ namespace AgentPad.Core
             }
 
             Double x0 = Double.MaxValue, y0 = Double.MaxValue, x1 = Double.MinValue, y1 = Double.MinValue;
-            var arr = ArrayPool<(Double x, Double y)>.Shared.Rent(n);
-            var segs = ArrayPool<(Double bax, Double bay, Double invLen2, Double minX, Double minY, Double maxX, Double maxY)>.Shared.Rent(n);
+            for (var i = 0; i < n; i++)
+            {
+                var p = pts[i];
+                if (p.x < x0) x0 = p.x;
+                if (p.y < y0) y0 = p.y;
+                if (p.x > x1) x1 = p.x;
+                if (p.y > y1) y1 = p.y;
+            }
+
+            if (x1 + width < 0 || y1 + width < 0 || x0 - width > this.Width || y0 - width > this.Height)
+            {
+                return;
+            }
+
+            PolyEdge[] rentedSegs = null;
+            Int32[] rentedRow = null;
+            Span<PolyEdge> segs = n <= 64
+                ? stackalloc PolyEdge[n]
+                : (rentedSegs = ArrayPool<PolyEdge>.Shared.Rent(n)).AsSpan(0, n);
+            Span<Int32> rowSegs = n <= 64
+                ? stackalloc Int32[n]
+                : (rentedRow = ArrayPool<Int32>.Shared.Rent(n)).AsSpan(0, n);
+
             try
             {
-                for (var i = 0; i < n; i++)
-                {
-                    var p = pts[i];
-                    arr[i] = p;
-                    if (p.x < x0) x0 = p.x;
-                    if (p.y < y0) y0 = p.y;
-                    if (p.x > x1) x1 = p.x;
-                    if (p.y > y1) y1 = p.y;
-                }
-
-                if (x1 + width < 0 || y1 + width < 0 || x0 - width > this.Width || y0 - width > this.Height)
-                {
-                    return;
-                }
-
                 var halfW = width * 0.5;
                 var pad = halfW + 0.55;
                 for (var i = 1; i < n; i++)
                 {
-                    var bax = arr[i].x - arr[i - 1].x;
-                    var bay = arr[i].y - arr[i - 1].y;
+                    var a0 = pts[i - 1];
+                    var a1 = pts[i];
+                    var bax = a1.x - a0.x;
+                    var bay = a1.y - a0.y;
                     var len2 = (bax * bax) + (bay * bay);
-                    segs[i] = (
+                    segs[i] = new PolyEdge(
+                        a0.x,
+                        a0.y,
                         bax,
                         bay,
                         len2 <= 1e-9 ? 0.0 : 1.0 / len2,
-                        Math.Min(arr[i - 1].x, arr[i].x) - pad,
-                        Math.Min(arr[i - 1].y, arr[i].y) - pad,
-                        Math.Max(arr[i - 1].x, arr[i].x) + pad,
-                        Math.Max(arr[i - 1].y, arr[i].y) + pad);
+                        Math.Min(a0.x, a1.x) - pad,
+                        Math.Min(a0.y, a1.y) - pad,
+                        Math.Max(a0.x, a1.x) + pad,
+                        Math.Max(a0.y, a1.y) + pad);
                 }
 
                 var ix0 = Math.Max(0, (Int32)Math.Floor(x0 - width));
@@ -799,24 +1042,45 @@ namespace AgentPad.Core
                 for (var py = iy0; py <= iy1; py++)
                 {
                     var fy = py + 0.5;
+                    var activeCount = 0;
+                    var rowMinX = Double.MaxValue;
+                    var rowMaxX = Double.MinValue;
+                    for (var i = 1; i < n; i++)
+                    {
+                        var s = segs[i];
+                        if (fy >= s.MinY && fy <= s.MaxY)
+                        {
+                            rowSegs[activeCount++] = i;
+                            if (s.MinX < rowMinX) rowMinX = s.MinX;
+                            if (s.MaxX > rowMaxX) rowMaxX = s.MaxX;
+                        }
+                    }
+
+                    if (activeCount == 0)
+                    {
+                        continue;
+                    }
+
+                    var rx0 = Math.Max(ix0, (Int32)Math.Floor(rowMinX));
+                    var rx1 = Math.Min(ix1, (Int32)Math.Ceiling(rowMaxX));
                     var rowOff = py * stride;
-                    for (var px = ix0; px <= ix1; px++)
+                    for (var px = rx0; px <= rx1; px++)
                     {
                         var fx = px + 0.5;
                         var minD2 = rOuter2;
-                        for (var i = 1; i < n; i++)
+                        for (var k = 0; k < activeCount; k++)
                         {
-                            var s = segs[i];
-                            if (fx < s.minX || fx > s.maxX || fy < s.minY || fy > s.maxY)
+                            var s = segs[rowSegs[k]];
+                            if (fx < s.MinX || fx > s.MaxX)
                             {
                                 continue;
                             }
 
-                            var pax = fx - arr[i - 1].x;
-                            var pay = fy - arr[i - 1].y;
-                            var h = s.invLen2 == 0.0 ? 0.0 : Math.Clamp(((pax * s.bax) + (pay * s.bay)) * s.invLen2, 0, 1);
-                            var dx = pax - (s.bax * h);
-                            var dy = pay - (s.bay * h);
+                            var pax = fx - s.Ax;
+                            var pay = fy - s.Ay;
+                            var h = s.InvLen2 == 0.0 ? 0.0 : Math.Clamp(((pax * s.Ex) + (pay * s.Ey)) * s.InvLen2, 0, 1);
+                            var dx = pax - (s.Ex * h);
+                            var dy = pay - (s.Ey * h);
                             var segD2 = (dx * dx) + (dy * dy);
                             if (segD2 < minD2)
                             {
@@ -839,8 +1103,15 @@ namespace AgentPad.Core
             }
             finally
             {
-                ArrayPool<(Double x, Double y)>.Shared.Return(arr);
-                ArrayPool<(Double bax, Double bay, Double invLen2, Double minX, Double minY, Double maxX, Double maxY)>.Shared.Return(segs);
+                if (rentedSegs != null)
+                {
+                    ArrayPool<PolyEdge>.Shared.Return(rentedSegs);
+                }
+
+                if (rentedRow != null)
+                {
+                    ArrayPool<Int32>.Shared.Return(rentedRow);
+                }
             }
         }
 
@@ -857,10 +1128,10 @@ namespace AgentPad.Core
             }
 
             r = Math.Clamp(r, 0, Math.Min(w, h) * 0.5);
-            var path = PerimeterPath.Get(x, y, w, h, r);
-            var map = path.PixelMap(this.Width, this.Height);
+            var map = PerimeterPath.GetPixelMap(x, y, w, h, r, this.Width, this.Height);
 
             var halfW = width * 0.5;
+            var invLength = 1.0 / length;
             var ix0 = Math.Max(0, (Int32)Math.Floor(x - width));
             var iy0 = Math.Max(0, (Int32)Math.Floor(y - width));
             var ix1 = Math.Min(this.Width - 1, (Int32)Math.Ceiling(x + w + width));
@@ -929,7 +1200,7 @@ namespace AgentPad.Core
                         continue;
                     }
 
-                    var fade = behind / length;
+                    var fade = behind * invLength;
                     var df = d + (fade * fade * 1.6);
                     if (df >= 0.5)
                     {
@@ -962,10 +1233,34 @@ namespace AgentPad.Core
                 return;
             }
 
+            var inv = 255 - sa;
+            var srBias = (sr * sa) + 128;
+            var sgBias = (sg * sa) + 128;
+            var sbBias = (sb * sa) + 128;
             var end = startIdx + (count * 4);
             for (var i = startIdx; i < end; i += 4)
             {
-                this.BlendPixel(px, i, sr, sg, sb, sa);
+                var da = px[i + 3];
+                if (da == 255)
+                {
+                    var rTmp = srBias + (px[i] * inv);
+                    var gTmp = sgBias + (px[i + 1] * inv);
+                    var bTmp = sbBias + (px[i + 2] * inv);
+                    px[i] = (Byte)((rTmp + (rTmp >> 8)) >> 8);
+                    px[i + 1] = (Byte)((gTmp + (gTmp >> 8)) >> 8);
+                    px[i + 2] = (Byte)((bTmp + (bTmp >> 8)) >> 8);
+                }
+                else if (da == 0)
+                {
+                    px[i] = sr;
+                    px[i + 1] = sg;
+                    px[i + 2] = sb;
+                    px[i + 3] = (Byte)sa;
+                }
+                else
+                {
+                    this.BlendPixel(px, i, sr, sg, sb, sa);
+                }
             }
         }
 
@@ -973,21 +1268,25 @@ namespace AgentPad.Core
         private void BlendPixel(Byte[] px, Int32 i, Byte sr, Byte sg, Byte sb, Int32 sa)
         {
             this._hasInk = true;
+            if (sa >= 255)
+            {
+                px[i] = sr;
+                px[i + 1] = sg;
+                px[i + 2] = sb;
+                px[i + 3] = 255;
+                return;
+            }
+
             var da = px[i + 3];
             if (da == 255)
             {
-                if (sa >= 255)
-                {
-                    px[i] = sr;
-                    px[i + 1] = sg;
-                    px[i + 2] = sb;
-                    return;
-                }
-
                 var inv = 255 - sa;
-                px[i] = (Byte)(((sr * sa) + (px[i] * inv) + 127) / 255);
-                px[i + 1] = (Byte)(((sg * sa) + (px[i + 1] * inv) + 127) / 255);
-                px[i + 2] = (Byte)(((sb * sa) + (px[i + 2] * inv) + 127) / 255);
+                var rTmp = (sr * sa) + (px[i] * inv) + 128;
+                var gTmp = (sg * sa) + (px[i + 1] * inv) + 128;
+                var bTmp = (sb * sa) + (px[i + 2] * inv) + 128;
+                px[i] = (Byte)((rTmp + (rTmp >> 8)) >> 8);
+                px[i + 1] = (Byte)((gTmp + (gTmp >> 8)) >> 8);
+                px[i + 2] = (Byte)((bTmp + (bTmp >> 8)) >> 8);
                 return;
             }
 
@@ -1007,7 +1306,8 @@ namespace AgentPad.Core
             px[i] = (Byte)(((sr * wSrc) + (px[i] * wDst) + half) / outA255);
             px[i + 1] = (Byte)(((sg * wSrc) + (px[i + 1] * wDst) + half) / outA255);
             px[i + 2] = (Byte)(((sb * wSrc) + (px[i + 2] * wDst) + half) / outA255);
-            px[i + 3] = (Byte)((outA255 + 127) / 255);
+            var aTmp = outA255 + 128;
+            px[i + 3] = (Byte)((aTmp + (aTmp >> 8)) >> 8);
         }
 
         public Rgba GetPixel(Int32 x, Int32 y)
@@ -1300,16 +1600,36 @@ namespace AgentPad.Core
     /// <summary>Samples a rounded-rect outline so a pixel can be mapped to its position (0..1) along it. Cached per geometry.</summary>
     internal sealed class PerimeterPath
     {
+        private sealed record FastMapSlot((Double, Double, Double, Double, Double) Key, Int32 W, Int32 H, Single[] Map);
+
         private static readonly Dictionary<(Double, Double, Double, Double, Double), PerimeterPath> Cache = new();
         private static readonly Object Gate = new();
+        private static volatile FastMapSlot _lastMap;
 
         private readonly (Double x, Double y, Double t)[] _pts;
 
         private PerimeterPath((Double, Double, Double)[] pts) => this._pts = pts;
 
-        public static PerimeterPath Get(Double x, Double y, Double w, Double h, Double r)
+        public static Single[] GetPixelMap(Double x, Double y, Double w, Double h, Double r, Int32 width, Int32 height)
         {
             var key = (Math.Round(x, 3), Math.Round(y, 3), Math.Round(w, 3), Math.Round(h, 3), Math.Round(r, 3));
+            var last = _lastMap;
+            if (last != null && last.W == width && last.H == height && last.Key.Equals(key))
+            {
+                return last.Map;
+            }
+
+            var path = Get(x, y, w, h, r, key);
+            var map = path.PixelMap(width, height);
+            _lastMap = new FastMapSlot(key, width, height, map);
+            return map;
+        }
+
+        public static PerimeterPath Get(Double x, Double y, Double w, Double h, Double r) =>
+            Get(x, y, w, h, r, (Math.Round(x, 3), Math.Round(y, 3), Math.Round(w, 3), Math.Round(h, 3), Math.Round(r, 3)));
+
+        private static PerimeterPath Get(Double x, Double y, Double w, Double h, Double r, (Double, Double, Double, Double, Double) key)
+        {
             lock (Gate)
             {
                 if (!Cache.TryGetValue(key, out var p))

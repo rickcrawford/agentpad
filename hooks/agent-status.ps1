@@ -39,6 +39,17 @@ try {
     $cwd = FirstVal @($in.cwd, $ws0, (Get-Location).Path)
     $project = Clean $in.project
     if (-not $project) { $project = Split-Path -Leaf $cwd }
+    $nameField = Clean $in.name
+    $harnessField = Clean $in.harness
+    $modelField = Clean $in.model
+    $taskField = Clean $in.task
+    $stepField = Clean $in.step
+    $parentIdField = FirstVal @($in.parent_id)
+    $roleField = Clean $in.role
+    $openField = if ($null -ne $in.open) { ([string]$in.open).Trim() } else { '' }
+    $ttlField = if ($null -ne $in.ttl -and ([string]$in.ttl) -match '^\d+$') { [int]$in.ttl } else { 0 }
+    $stickyField = ($in.sticky -eq $true)
+    $alertLevelField = Clean $in.alert_level
     $ntype = FirstVal @($in.notification_type)
     $tcName = if ($in.toolCall) { $in.toolCall.name } else { $null }
     $toolName = FirstVal @($in.tool_name, $tcName)
@@ -121,18 +132,19 @@ try {
         $beats = @()
         if ($prev -and $prev.beats) {
             foreach ($b in $prev.beats) {
-                if ([int64]$b -gt ($now - 120)) { $beats += [int64]$b }
+                if ([int64]$b -gt ($now - 86400)) { $beats += [int64]$b }
             }
         }
         if ($beat -eq 1) { $beats += $now }
         if ($beats.Count -gt 24) { $beats = $beats[($beats.Count - 24)..($beats.Count - 1)] }
 
+        $resolvedRole = if ($atype) { $atype } elseif ($roleField) { $roleField } elseif ($prev -and $prev.agent_type) { [string]$prev.agent_type } else { '' }
         $outObj = [ordered]@{
             tool       = $tool
             kind       = $kind
             session    = $sid
             agent      = $aid
-            agent_type = if ($atype) { $atype } elseif ($prev -and $prev.agent_type) { [string]$prev.agent_type } else { '' }
+            agent_type = $resolvedRole
             project    = $project
             cwd        = $cwd
             state      = $state
@@ -143,6 +155,41 @@ try {
             ts         = $now
             since      = if ($state -eq $prevState -and $prev.since) { [int64]$prev.since } else { $now }
             beats      = [int64[]]@($beats)
+        }
+        $effName = if ($nameField) { $nameField } elseif ($prev -and $prev.name) { [string]$prev.name } else { '' }
+        $effHarness = if ($harnessField) { $harnessField } elseif ($prev -and $prev.harness) { [string]$prev.harness } else { '' }
+        $effModel = if ($modelField) { $modelField } elseif ($prev -and $prev.model) { [string]$prev.model } else { '' }
+        $effTask = if ($taskField) { $taskField } elseif ($prev -and $prev.task) { [string]$prev.task } else { '' }
+        $effStep = if ($stepField) { $stepField } elseif ($prev -and $prev.step) { [string]$prev.step } else { '' }
+        $effParent = if ($parentIdField) { $parentIdField } elseif ($kind -eq 'subagent') { $sid } else { '' }
+        $effRoleProp = if ($roleField) { $roleField } elseif ($prev -and $prev.role) { [string]$prev.role } else { '' }
+        if ($effName) { $outObj['name'] = $effName }
+        if ($effHarness) { $outObj['harness'] = $effHarness }
+        if ($effModel) { $outObj['model'] = $effModel }
+        if ($effTask) { $outObj['task'] = $effTask }
+        if ($effStep) { $outObj['step'] = $effStep }
+        if ($effParent) { $outObj['parent_id'] = $effParent }
+        if ($effRoleProp) { $outObj['role'] = $effRoleProp }
+        $effOpen = if ($openField) { $openField } elseif ($prev -and $prev.open) { [string]$prev.open } else { '' }
+        $effTtl = if ($ttlField -gt 0) { $ttlField } elseif ($prev -and $prev.ttl) { [int]$prev.ttl } else { 0 }
+        if ($effOpen) { $outObj['open'] = $effOpen }
+        if ($effTtl -gt 0) { $outObj['ttl'] = $effTtl }
+        if (($state -in @('running', 'needs_you')) -and $prev -and $prev.stop_requested -eq $true) {
+            $outObj['stop_requested'] = $true
+            $outObj['stop_requested_at'] = if ($prev.stop_requested_at) { [int64]$prev.stop_requested_at } else { 0L }
+        }
+        if ($stickyField) {
+            $outObj['sticky'] = $true
+            $outObj['alert_level'] = if ($alertLevelField) { $alertLevelField } else { 'red' }
+            $outObj['acknowledged'] = $false
+            $outObj['acknowledged_at'] = 0L
+            $outObj['acknowledged_by'] = ''
+        } elseif ($prev -and $prev.sticky -eq $true) {
+            $outObj['sticky'] = $true
+            $outObj['alert_level'] = if ($prev.alert_level) { [string]$prev.alert_level } else { 'red' }
+            $outObj['acknowledged'] = [bool]$prev.acknowledged
+            $outObj['acknowledged_at'] = if ($prev.acknowledged_at) { [int64]$prev.acknowledged_at } else { 0L }
+            $outObj['acknowledged_by'] = if ($prev.acknowledged_by) { [string]$prev.acknowledged_by } else { '' }
         }
         if ($null -ne $in.progress -and ([string]$in.progress) -match '^\d+$') {
             $outObj['progress'] = [Math]::Min(100, [Math]::Max(0, [int]$in.progress))

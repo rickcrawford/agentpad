@@ -1,27 +1,38 @@
 #!/usr/bin/env bash
 # agentpad: control, query, and answer coding agents from a Logitech MX Creative Keypad & Dialpad.
 #
-#   agentpad working ["task"] [--progress N]  running (with optional 0-100% progress bar)
+#   agentpad working ["task"] [--progress N] [--ttl SEC]  running (optional progress bar & dead-man TTL)
 #   agentpad wait    ["question"]             needs you (amber key, sleeping cat)
 #   agentpad done    ["summary"]              finished (green key, sparkles)
-#   agentpad error   ["reason"]               stopped with an error (red key)
+#   agentpad error   ["reason"] [--sticky]    stopped with an error (red key; --sticky stays until pressed)
+#   agentpad alert   "<msg>" [--level red|amber] [--sticky]  sticky incident alert (sets acknowledged=true on press)
+#   agentpad meter   <name> <val> [--max N] [--warn N] [--unit STR] [--clear]  quota or spend gauge
 #   agentpad end                              remove it from the pad
 #   agentpad run [opts] -- <command...>       wrap a command: live activity + exit status
-#   agentpad ask "<question>" "<A>" "<B>"...  show A-G choices on the keypad & wait for press
-#                [--recommended IDX|LABEL] [--timeout SEC] [--json]
+#   agentpad ask "<question>" "<A>" "<B>"...  show A-G choices on the keypad & wait (or --async -> prints id)
+#                [--recommended IDX|LABEL] [--default IDX|LABEL] [--timeout 15m] [--async] [--json]
+#   agentpad answer <id> [--wait] [--json]    check or wait for an async question's answer + answered_by
 #   agentpad confirm "<question>"             1-tap Approve (★ REC) / Reject on the keypad
-#   agentpad mode [plan|careful|standard|autopilot] [--effort fast|balanced|deep|max]
-#   agentpad list                             show active agents, questions & dialpad mode
+#   agentpad mode [plan|careful|standard|autopilot] [--effort fast|balanced|deep|max] [--pool NAME=on|low|off]
+#   agentpad pause | resume | check           toggle global dispatch pause or check {paused, stop_requested}
+#   agentpad list [--json]                    show active agents, sub-agents, stale/alert state & gauges
 #   agentpad clear                            remove finished, stopped, and idle agents
+#   agentpad instructions [--harness NAME]    print ready-to-paste AGENTS.md / system-prompt block for a harness
 #   agentpad mcp                              start the stdio Model Context Protocol (MCP) server
 #   agentpad mcp-config                       print MCP setup snippets for Claude/Cursor/agy/Codex
 #
 # Common options (or env vars):
 #   --id ID        agent id (AGENTPAD_ID, default <tool>-<folder>)
 #   --tool NAME    badge tool name: claude, agy, codex, cursor, ci (AGENTPAD_TOOL, default "agent")
-#   --name TITLE   project title on the key (AGENTPAD_NAME, default folder name)
+#   --name TITLE   agent label on the key (AGENTPAD_NAME, falls back to detail / folder name)
+#   --harness NAME agent harness name, e.g. codex (AGENTPAD_HARNESS)
+#   --model NAME   model identifier, e.g. gpt-6.2-sol (AGENTPAD_MODEL)
+#   --task NAME    task identifier or title (AGENTPAD_TASK)
+#   --step NAME    short step name, e.g. design_eval or review (AGENTPAD_STEP)
 #   --parent ID    parent session id when reporting a sub-agent (AGENTPAD_PARENT)
 #   --role TYPE    sub-agent role title, e.g. reviewer (AGENTPAD_ROLE)
+#   --ttl DUR      dead-man heartbeat timer, e.g. 600 or 10m (turns stale if unrefreshed)
+#   --open TARGET  http(s) URL or local log file opened when pressing the key (--open-log / --open-pr)
 set -u
 
 HERE_BIN="$(cd "$(dirname "$0")" && pwd)"
@@ -34,10 +45,52 @@ ROOT="${AGENTPAD_HOME:-$HOME/.agentboard}"
 SLOTS="$ROOT/slots"
 QDIR="$ROOT/questions"
 ADIR="$ROOT/answers"
+MDIR="$ROOT/meters"
 MODE_FILE="$ROOT/mode.json"
 export AGENTPAD_CLI=1
 
-usage() { sed -n 2,25p "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n 2,35p "$0" | sed 's/^# \{0,1\}//'; }
+
+print_instructions() {
+  local h="${1:-codex}"
+  cat <<EOF
+## Status keypad
+
+I watch your progress on a 9-key status keypad and steer pools from it. Use \`agentpad\` (or the \`agentpad\` MCP tools if connected; if \`agentpad\` isn't installed, carry on without it):
+
+- Before dispatching work or sub-agents, read my physical steering settings: \`agentpad mode\` returns \`{mode, effort, paused, pools}\`. Respect \`mode\` (\`plan\`, \`careful\`, \`standard\`, \`autopilot\`) and \`effort\` (\`fast\`, \`balanced\`, \`deep\`, \`max\`). Hold new dispatches while \`paused\` is \`true\`, skip any pool in \`pools\` (\`claude\`, \`codex\`, \`agy\`, \`deepseek\`) set to \`off\`, and conserve tokens on \`low\`.
+- Report what you're working on (each call also counts as a heartbeat):
+  \`agentpad working "<detail>" --name "<label>" --harness $h --model <model> --task <task> --step <step>\`
+  Add \`--progress 0..100\` when measurable, \`--ttl 10m\` if a silent hang should turn the key stale, or \`--open <url-or-log-file>\` so pressing the key opens a PR, build page, or log file.
+- Between steps, run \`agentpad check\` (\`{paused, stop_requested}\`). If \`stop_requested\` is \`true\`, finish the current step cleanly and stop.
+- If you spawn sub-agents, nest them under your parent id:
+  \`agentpad working "<detail>" --harness $h --parent <parent-id> --id <child-id> --role <role>\`
+  and call \`done\` or \`error\` with the same \`--parent\`, \`--id\`, and \`--role\` when each one finishes.
+- Put 2 to 7 way choices on the keypad instead of waiting in chat:
+  \`agentpad ask "<short question>" "<Option A>" "<Option B>" --recommended 0 --tool $h --json\`
+  If you can keep working while waiting, pass \`--async --timeout 15m --default 0\` (which prints \`<id>\`) and check \`agentpad answer <id> --json\` later (exit \`10\` while \`pending: true\`, \`0\` when answered). Check \`human == true\` (\`answered_by\` is \`key\`, \`quick_reply\`, or \`dialpad\`) whenever a real person must approve; \`answered_by == "timeout"\` (\`human == false\`) means the timer picked the default. Never answer your own question or write to \`~/.agentboard/answers\`.
+- For a quick yes/no gate: \`agentpad confirm "<short question>" --tool $h\` (exit \`0\` approved, \`1\` rejected).
+- Before stopping for free-form text: \`agentpad wait "<short question>" --tool $h\`.
+- When finished or stopped: \`agentpad done "<one-line result>" --tool $h\` or \`agentpad error "<short reason>" --tool $h\`.
+- For incidents that shouldn't clear on their own: \`agentpad alert "<what broke>" --level red --sticky\` (stays up until I press the key, which sets \`acknowledged: true\` in \`agentpad list --json\`).
+- To show quota or spend on Page 3: \`agentpad meter <name> <value> --max <max> [--warn <warn>] [--unit '\$']\`.
+EOF
+}
+
+parse_dur() { # parse_dur <val> <default>
+  local v="${1:-}"; local def="${2:-300}"
+  if [[ "$v" =~ ^([0-9]+)([smhd]?)$ ]]; then
+    local n="${BASH_REMATCH[1]}"; local u="${BASH_REMATCH[2]}"
+    case "$u" in
+      m) echo $((n * 60)) ;;
+      h) echo $((n * 3600)) ;;
+      d) echo $((n * 86400)) ;;
+      *) echo "$n" ;;
+    esac
+  else
+    echo "$def"
+  fi
+}
 
 CMD="${1:-}"; [ $# -gt 0 ] && shift
 
@@ -68,9 +121,13 @@ EOF
   exit 0
 fi
 
-ID="${AGENTPAD_ID:-}"; TOOL="${AGENTPAD_TOOL:-agent}"; NAME="${AGENTPAD_NAME:-}"
+ID="${AGENTPAD_ID:-}"; TOOL="${AGENTPAD_TOOL:-}"; NAME="${AGENTPAD_NAME:-}"
+HARNESS="${AGENTPAD_HARNESS:-}"; MODEL="${AGENTPAD_MODEL:-}"; TASK="${AGENTPAD_TASK:-}"; STEP="${AGENTPAD_STEP:-}"
 PARENT="${AGENTPAD_PARENT:-}"; ROLE="${AGENTPAD_ROLE:-}"; PROGRESS=""
-REC=""; TIMEOUT=300; JSON_OUT=0; EFFORT=""
+TTL_RAW=""; OPEN_TARGET=""; STICKY=0; LEVEL="red"
+REC=""; DEFAULT_OPT=""; TIMEOUT_RAW="300"; ASYNC_ASK=0; WAIT_ANS=0; JSON_OUT=0; EFFORT=""
+MAX_VAL="100"; WARN_VAL=""; UNIT_STR=""; CLEAR_FLAG=0
+POOLS_SET=()
 POS=(); RUN=()
 
 while [ $# -gt 0 ]; do
@@ -78,18 +135,39 @@ while [ $# -gt 0 ]; do
     --id) ID="${2:-}"; shift 2 ;;
     --tool) TOOL="${2:-}"; shift 2 ;;
     --name) NAME="${2:-}"; shift 2 ;;
+    --harness) HARNESS="${2:-}"; shift 2 ;;
+    --model) MODEL="${2:-}"; shift 2 ;;
+    --task) TASK="${2:-}"; shift 2 ;;
+    --step) STEP="${2:-}"; shift 2 ;;
     --parent) PARENT="${2:-}"; shift 2 ;;
     --role) ROLE="${2:-}"; shift 2 ;;
     --progress) PROGRESS="${2:-}"; shift 2 ;;
+    --ttl) TTL_RAW="${2:-}"; shift 2 ;;
+    --open|--open-log|--open-pr) OPEN_TARGET="${2:-}"; shift 2 ;;
+    --sticky) STICKY=1; shift ;;
+    --level) LEVEL="${2:-red}"; shift 2 ;;
     --recommended|-r) REC="${2:-}"; shift 2 ;;
-    --timeout|-t) TIMEOUT="${2:-300}"; shift 2 ;;
+    --default|-d) DEFAULT_OPT="${2:-}"; shift 2 ;;
+    --timeout|-t) TIMEOUT_RAW="${2:-300}"; shift 2 ;;
+    --async) ASYNC_ASK=1; shift ;;
+    --wait|-w) WAIT_ANS=1; shift ;;
     --effort|-e) EFFORT="${2:-}"; shift 2 ;;
+    --pool) POOLS_SET+=("${2:-}"); shift 2 ;;
+    --max) MAX_VAL="${2:-100}"; shift 2 ;;
+    --warn) WARN_VAL="${2:-}"; shift 2 ;;
+    --unit) UNIT_STR="${2:-}"; shift 2 ;;
+    --clear) CLEAR_FLAG=1; shift ;;
     --json) JSON_OUT=1; shift ;;
     --) shift; RUN=("$@"); break ;;
     -h|--help) usage; exit 0 ;;
     *) POS+=("$1"); shift ;;
   esac
 done
+
+[ -n "$TOOL" ] || TOOL="${HARNESS:-agent}"
+TIMEOUT="$(parse_dur "$TIMEOUT_RAW" 300)"
+TTL_SEC=""
+[ -n "$TTL_RAW" ] && TTL_SEC="$(parse_dur "$TTL_RAW" 600)"
 
 command -v jq >/dev/null 2>&1 || { echo "agentpad needs jq (brew install jq)" >&2; exit 1; }
 MSG="${POS[*]:-}"
@@ -99,11 +177,21 @@ if [ -n "$PARENT" ]; then SESSION="$PARENT"; AGENT="$ID"; else SESSION="$ID"; AG
 
 send() { # send <hook-event> [message] [tool-name]
   AGENTPAD_HOME="$ROOT" jq -nc \
-    --arg e "$1" --arg sid "$SESSION" --arg aid "$AGENT" --arg role "$ROLE" --arg cwd "$PWD" \
-    --arg project "$NAME" --arg msg "${2:-}" --arg tn "${3:-}" --arg prog "$PROGRESS" '
+    --arg e "$1" --arg sid "$SESSION" --arg aid "$AGENT" --arg role "$ROLE" --arg parent "$PARENT" --arg cwd "$PWD" \
+    --arg project "$NAME" --arg name "$NAME" --arg harness "$HARNESS" --arg model "$MODEL" \
+    --arg task "$TASK" --arg step "$STEP" --arg ttl "$TTL_SEC" --arg open_t "$OPEN_TARGET" \
+    --arg sticky "$STICKY" --arg level "$LEVEL" \
+    --arg msg "${2:-}" --arg tn "${3:-}" --arg prog "$PROGRESS" '
     { hook_event_name: $e, session_id: $sid, cwd: $cwd }
-    + (if $aid != "" then { agent_id: $aid, agent_type: (if $role != "" then $role else $aid end) } else {} end)
-    + (if $project != "" then { project: $project } else {} end)
+    + (if $aid != "" then { agent_id: $aid, parent_id: $parent, role: (if $role != "" then $role else $aid end), agent_type: (if $role != "" then $role else $aid end) } else {} end)
+    + (if $project != "" then { project: $project, name: $name } else {} end)
+    + (if $harness != "" then { harness: $harness } else {} end)
+    + (if $model != "" then { model: $model } else {} end)
+    + (if $task != "" then { task: $task } else {} end)
+    + (if $step != "" then { step: $step } else {} end)
+    + (if ($ttl | test("^[0-9]+$")) then { ttl: ($ttl | tonumber) } else {} end)
+    + (if $open_t != "" then { open: $open_t } else {} end)
+    + (if $sticky == "1" then { sticky: true, alert_level: $level } else {} end)
     + (if ($prog | test("^[0-9]+$")) then { progress: ($prog | tonumber) } else {} end)
     + (if $e == "Notification" then { notification_type: "agent_needs_input", message: $msg }
        elif $e == "StopFailure" then { error_type: (if $msg != "" then $msg else "error" end) }
@@ -121,6 +209,34 @@ finish() {
   else
     send StopFailure "${2:-error}"
   fi
+}
+
+normalize_ans_json() {
+  printf '%s' "$1" | jq -c '
+    (.answered_by // (
+      if (.cancelled == true and .reason == "timeout") or .via == "timeout" then "timeout"
+      elif .via == "recommended_key" then "quick_reply"
+      elif .via == "dialpad" then "dialpad"
+      elif .cancelled == true then "terminal"
+      else "key" end
+    )) as $by |
+    . + { answered_by: $by, human: (if (.human | type) == "boolean" then .human else ($by != "timeout") end), pending: false }'
+}
+
+materialize_timeout_json() { # materialize_timeout_json <qfile> <now>
+  local qf="$1"; local now_ts="$2"
+  jq -c --argjson now "$now_ts" '
+    (.options // []) as $opts |
+    (.default_index // -1) as $di |
+    (if ($di >= 0 and $di < ($opts | length)) then $di else -1 end) as $idx |
+    (if $idx >= 0 then ($opts[$idx] | if type == "object" then (.label // "") else tostring end) else "" end) as $lbl |
+    {
+      id: .id, session: (.session // ""),
+      selected_index: $idx, selected_option: $lbl,
+      recommended: false, cancelled: ($idx < 0), expired: true,
+      reason: (if $idx >= 0 then "timeout_default" else "timeout" end),
+      via: "timeout", answered_by: "timeout", human: false, pending: false, ts: $now_ts
+    }' "$qf" 2>/dev/null
 }
 
 ask_keypad() { # ask_keypad <question> <opt1> <opt2> ...
@@ -144,13 +260,25 @@ ask_keypad() { # ask_keypad <question> <opt1> <opt2> ...
   jq -nc \
     --arg id "$qid" --arg session "$SESSION" --arg tool "$TOOL" \
     --arg project "${NAME:-$(basename "$PWD")}" --arg q "$q" \
-    --argjson opts "$opts_json" --arg rec "$REC" --arg tty "$tty_path" \
+    --argjson opts "$opts_json" --arg rec "$REC" --arg def "$DEFAULT_OPT" --arg tty "$tty_path" \
     --argjson now "$now" --argjson exp "$((now + TIMEOUT))" '
+    (if ($def | test("^[0-9]+$")) then ($def | tonumber)
+     elif $def != "" then ($opts | map(ascii_downcase) | index($def | ascii_downcase) // -1)
+     else -1 end) as $def_idx |
     {
       id: $id, session: $session, tool: $tool, project: $project,
-      question: $q, options: $opts, tty: $tty, pid: 0, ts: $now, expires: $exp
+      question: $q, options: $opts, default_index: $def_idx, tty: $tty, pid: 0, ts: $now, expires: $exp
     } + (if ($rec | test("^[0-9]+$")) then { recommended: ($rec | tonumber) }
          elif $rec != "" then { recommended: $rec } else {} end)' > "$tmp" && mv "$tmp" "$qfile"
+
+  if [ "$ASYNC_ASK" = 1 ]; then
+    if [ "$JSON_OUT" = 1 ]; then
+      jq -nc --arg id "$qid" --argjson exp "$((now + TIMEOUT))" '{id: $id, pending: true, async: true, expires: $exp}'
+    else
+      printf '%s\n' "$qid"
+    fi
+    return 0
+  fi
 
   cleanup_q() { rm -f "$qfile"; }
   trap cleanup_q EXIT INT TERM
@@ -158,7 +286,7 @@ ask_keypad() { # ask_keypad <question> <opt1> <opt2> ...
   local end_at=$(( $(date +%s) + TIMEOUT ))
   while [ "$(date +%s)" -lt "$end_at" ]; do
     if [ -f "$afile" ]; then
-      local ans; ans="$(cat "$afile" 2>/dev/null || echo "")"
+      local ans; ans="$(normalize_ans_json "$(cat "$afile" 2>/dev/null || echo '{}')")"
       rm -f "$afile" "$qfile"
       trap - EXIT INT TERM
       if [ "$JSON_OUT" = 1 ]; then printf '%s\n' "$ans"; fi
@@ -169,10 +297,84 @@ ask_keypad() { # ask_keypad <question> <opt1> <opt2> ...
     fi
     sleep 0.12
   done
+  local timeout_ans; timeout_ans="$(materialize_timeout_json "$qfile" "$(date +%s)")"
   rm -f "$qfile"
   trap - EXIT INT TERM
-  [ "$JSON_OUT" = 1 ] && echo '{"cancelled":true,"reason":"timeout"}'
+  local has_def; has_def="$(printf '%s' "$timeout_ans" | jq -r '(.cancelled | not)')"
+  if [ "$has_def" = "true" ]; then
+    [ "$JSON_OUT" = 1 ] && printf '%s\n' "$timeout_ans" || printf '%s\n' "$(printf '%s' "$timeout_ans" | jq -r '.selected_option')"
+    return 0
+  fi
+  [ "$JSON_OUT" = 1 ] && printf '%s\n' "$timeout_ans"
   exit 124
+}
+
+check_answer_cmd() { # check_answer_cmd <qid>
+  local raw_id="${1:-}"
+  [ -n "$raw_id" ] || { echo "usage: agentpad answer <question-id> [--wait] [--json]" >&2; exit 2; }
+  local qid; qid="$(printf '%s' "$raw_id" | tr -c 'A-Za-z0-9_.-' '_')"
+  local qfile="$QDIR/$qid.json"
+  local afile="$ADIR/$qid.json"
+  local deadline=$(( $(date +%s) + TIMEOUT ))
+
+  while true; do
+    if [ -f "$afile" ]; then
+      local ans; ans="$(normalize_ans_json "$(cat "$afile" 2>/dev/null || echo '{}')")"
+      rm -f "$qfile"
+      if [ "$JSON_OUT" = 1 ]; then printf '%s\n' "$ans"; else printf '%s\n' "$(printf '%s' "$ans" | jq -r '.selected_option')"; fi
+      local cancelled; cancelled="$(printf '%s' "$ans" | jq -r '.cancelled // false')"
+      [ "$cancelled" = "true" ] && exit 130 || exit 0
+    fi
+    if [ -f "$qfile" ]; then
+      local now_ts; now_ts="$(date +%s)"
+      local exp; exp="$(jq -r '.expires // 0' "$qfile" 2>/dev/null || echo 0)"
+      if [ "$exp" -gt 0 ] && [ "$now_ts" -ge "$exp" ]; then
+        local tans; tans="$(materialize_timeout_json "$qfile" "$now_ts")"
+        mkdir -p "$ADIR"
+        printf '%s\n' "$tans" > "$afile.tmp" && mv "$afile.tmp" "$afile"
+        rm -f "$qfile"
+        if [ "$JSON_OUT" = 1 ]; then printf '%s\n' "$tans"; else printf '%s\n' "$(printf '%s' "$tans" | jq -r '.selected_option')"; fi
+        local tcanc; tcanc="$(printf '%s' "$tans" | jq -r '.cancelled // true')"
+        [ "$tcanc" = "true" ] && exit 124 || exit 0
+      fi
+      if [ "$WAIT_ANS" = 1 ] && [ "$(date +%s)" -lt "$deadline" ]; then
+        sleep 0.12
+        continue
+      fi
+      [ "$JSON_OUT" = 1 ] && jq -nc --arg id "$qid" --argjson exp "$exp" '{id: $id, pending: true, expires: $exp}'
+      exit 10
+    fi
+    [ "$JSON_OUT" = 1 ] && jq -nc --arg id "$qid" '{id: $id, pending: false, cancelled: true, reason: "not_found", answered_by: "timeout", human: false}'
+    exit 1
+  done
+}
+
+update_mode_file() { # update_mode_file <new_mode> <new_effort> <pause_op:keep|true|false>
+  mkdir -p "$ROOT" && chmod 700 "$ROOT" 2>/dev/null || true
+  local cur='{"mode":"standard","effort":"balanced","paused":false,"pools":{"claude":"on","codex":"on","agy":"on","deepseek":"on"}}'
+  [ -f "$MODE_FILE" ] && cur="$(cat "$MODE_FILE" 2>/dev/null || echo "$cur")"
+  local pools_json='{}'
+  if [ "${#POOLS_SET[@]}" -gt 0 ]; then
+    for kv in "${POOLS_SET[@]}"; do
+      local pk="${kv%%=*}"; local pv="${kv#*=}"
+      pk="$(printf '%s' "$pk" | tr '[:upper:]' '[:lower:]')"
+      pv="$(printf '%s' "$pv" | tr '[:upper:]' '[:lower:]')"
+      case "$pv" in on|low|off) pools_json="$(printf '%s' "$pools_json" | jq -c --arg k "$pk" --arg v "$pv" '. + {($k): $v}')" ;; esac
+    done
+  fi
+  local now_ts; now_ts="$(date +%s)"
+  local updated
+  updated="$(printf '%s' "$cur" | jq -c --arg m "${1:-}" --arg ef "${2:-}" --arg pop "${3:-keep}" --argjson pset "$pools_json" --argjson ts "$now_ts" '
+    ({claude:"on",codex:"on",agy:"on",deepseek:"on"} + (.pools // {}) + $pset) as $pools |
+    {
+      mode: (if $m != "" then $m else (.mode // "standard") end),
+      effort: (if $ef != "" then $ef else (.effort // "balanced") end),
+      paused: (if $pop == "true" then true elif $pop == "false" then false else (.paused // false) end),
+      pools: $pools,
+      ts: $ts
+    }')"
+  printf '%s\n' "$updated" > "$MODE_FILE.tmp" && mv "$MODE_FILE.tmp" "$MODE_FILE"
+  printf '%s\n' "$updated"
 }
 
 case "$CMD" in
@@ -180,33 +382,65 @@ case "$CMD" in
   wait|ask-wait|needs-you) send Notification "${MSG:-waiting for you}" ;;
   done|finish|finished)  finish ok "$MSG" ;;
   error|fail|failed)     finish fail "$MSG" ;;
+  alert)
+    [ -n "$MSG" ] || { echo "usage: agentpad alert \"<message>\" [--level red|amber] [--sticky]" >&2; exit 2; }
+    STICKY=1
+    [ -n "$NAME" ] || NAME="ALERT"
+    if [ "$LEVEL" = "amber" ] || [ "$LEVEL" = "warn" ]; then
+      LEVEL="amber"; send Notification "$MSG"
+    else
+      LEVEL="red"; send StopFailure "$MSG"
+    fi ;;
+  meter)
+    MNAME="${POS[0]:-}"; MVAL="${POS[1]:-0}"
+    [ -n "$MNAME" ] || { echo "usage: agentpad meter <name> <value> [--max 100] [--warn 80] [--unit \$] [--clear]" >&2; exit 2; }
+    mkdir -p "$MDIR" && chmod 700 "$ROOT" 2>/dev/null || true
+    MKEY="$(printf '%s' "$MNAME" | tr -c 'A-Za-z0-9_.-' '_')"
+    MFILE="$MDIR/$MKEY.json"
+    if [ "$CLEAR_FLAG" = 1 ]; then
+      rm -f "$MFILE"
+    else
+      NOW_TS="$(date +%s)"
+      jq -nc --arg name "$MNAME" --arg val "$MVAL" --arg max "$MAX_VAL" --arg warn "$WARN_VAL" --arg unit "$UNIT_STR" --argjson ts "$NOW_TS" '
+        {
+          name: $name,
+          value: ($val | tonumber),
+          max: ($max | tonumber),
+          warn: (if ($warn | test("^[0-9.]+$")) then ($warn | tonumber) else -1 end),
+          unit: $unit,
+          ts: $ts
+        }' > "$MFILE.tmp" && mv "$MFILE.tmp" "$MFILE"
+    fi ;;
   end|stop)
     SAFE_S="$(printf '%s' "$SESSION" | tr -c 'A-Za-z0-9_.-' '_')"
     if [ -n "$AGENT" ]; then rm -f "$SLOTS/$SAFE_S--$(printf '%s' "$AGENT" | tr -c 'A-Za-z0-9_.-' '_').json"
     else send SessionEnd; fi ;;
   ask)
-    [ "${#POS[@]}" -ge 3 ] || { echo "usage: agentpad ask \"<question>\" \"<optA>\" \"<optB>\" [\"<optC>\"...] [--recommended 0]" >&2; exit 2; }
+    [ "${#POS[@]}" -ge 3 ] || { echo "usage: agentpad ask \"<question>\" \"<optA>\" \"<optB>\" [\"<optC>\"...] [--recommended 0] [--async]" >&2; exit 2; }
     ask_keypad "${POS[@]}" ;;
+  answer)
+    check_answer_cmd "${POS[0]:-}" ;;
   confirm)
     [ "${#POS[@]}" -ge 1 ] || { echo "usage: agentpad confirm \"<question>\"" >&2; exit 2; }
     [ -n "$REC" ] || REC="0"
-    CHOICE="$(JSON_OUT=0 ask_keypad "$MSG" "Approve" "Reject")" || exit $?
+    CHOICE="$(JSON_OUT=0 ASYNC_ASK=0 ask_keypad "$MSG" "Approve" "Reject")" || exit $?
     [ "$CHOICE" = "Approve" ] && exit 0 || exit 1 ;;
   mode)
-    mkdir -p "$ROOT" && chmod 700 "$ROOT" 2>/dev/null || true
-    CUR='{"mode":"standard","effort":"balanced"}'; [ -f "$MODE_FILE" ] && CUR="$(cat "$MODE_FILE" 2>/dev/null || echo "$CUR")"
     NEW_MODE="${POS[0]:-}"
-    if [ -z "$NEW_MODE" ] && [ -z "$EFFORT" ]; then
-      printf '%s\n' "$CUR" | jq -c '{mode: (.mode // "standard"), effort: (.effort // "balanced")}'
+    if [ -z "$NEW_MODE" ] && [ -z "$EFFORT" ] && [ "${#POOLS_SET[@]}" -eq 0 ]; then
+      CUR='{"mode":"standard","effort":"balanced","paused":false,"pools":{"claude":"on","codex":"on","agy":"on","deepseek":"on"}}'
+      [ -f "$MODE_FILE" ] && CUR="$(cat "$MODE_FILE" 2>/dev/null || echo "$CUR")"
+      printf '%s\n' "$CUR" | jq -c '{mode: (.mode // "standard"), effort: (.effort // "balanced"), paused: (.paused // false), pools: ({claude:"on",codex:"on",agy:"on",deepseek:"on"} + (.pools // {}))}'
     else
-      NOW_TS="$(date +%s)"
-      UPDATED="$(printf '%s' "$CUR" | jq -c --arg m "$NEW_MODE" --arg ef "$EFFORT" --argjson ts "$NOW_TS" '
-        { mode: (if $m != "" then $m else (.mode // "standard") end),
-          effort: (if $ef != "" then $ef else (.effort // "balanced") end),
-          ts: $ts }')"
-      printf '%s\n' "$UPDATED" > "$MODE_FILE.tmp" && mv "$MODE_FILE.tmp" "$MODE_FILE"
-      printf '%s\n' "$UPDATED"
+      update_mode_file "$NEW_MODE" "$EFFORT" "keep"
     fi ;;
+  pause)  update_mode_file "" "" "true" ;;
+  resume) update_mode_file "" "" "false" ;;
+  check)
+    SAFE_K="$(printf '%s' "$(if [ -n "$AGENT" ]; then echo "$SESSION--$AGENT"; else echo "$SESSION"; fi)" | tr -c 'A-Za-z0-9_.-' '_')"
+    PAUSED="false"; [ -f "$MODE_FILE" ] && PAUSED="$(jq -r '.paused // false' "$MODE_FILE" 2>/dev/null || echo false)"
+    STOP_REQ="false"; [ -f "$SLOTS/$SAFE_K.json" ] && STOP_REQ="$(jq -r '.stop_requested // false' "$SLOTS/$SAFE_K.json" 2>/dev/null || echo false)"
+    jq -nc --argjson paused "$PAUSED" --argjson stop "$STOP_REQ" '{paused: $paused, stop_requested: $stop}' ;;
   run)
     [ ${#RUN[@]} -gt 0 ] || { echo "usage: agentpad run [options] -- <command...>" >&2; exit 2; }
     [ -n "$NAME" ] || NAME="$(basename "${RUN[0]}")"
@@ -224,21 +458,76 @@ case "$CMD" in
     if [ $code -eq 0 ]; then finish ok "${RUN[*]}: ok"; else finish fail "exit $code"; fi
     exit $code ;;
   list)
+    if [ "$JSON_OUT" = 1 ] && command -v python3 >/dev/null 2>&1 && [ -f "$MCP_PY" ]; then
+      exec python3 "$MCP_PY" --list-json
+    fi
     shopt -s nullglob
     files=("$SLOTS"/*.json)
-    if [ ${#files[@]} -eq 0 ]; then echo "nothing on the pad"
+    mfiles=("$MDIR"/*.json)
+    if [ ${#files[@]} -eq 0 ] && [ ${#mfiles[@]} -eq 0 ]; then echo "nothing on the pad"
     else
-      jq -r -s 'sort_by(.state) | .[] | [ .state, .tool, (if .kind == "subagent" then "  └ " + .agent_type else .project end), (.detail + (if .progress != null then " (" + (.progress|tostring) + "%)" else "" end)) ] | @tsv' "${files[@]}" \
-        | { if command -v column >/dev/null 2>&1; then column -t -s $'\t'; else cat; fi; }
+      if [ ${#files[@]} -gt 0 ]; then
+        NOW_TS="$(date +%s)"
+        jq -r -s --argjson now "$NOW_TS" '
+          def eff_state:
+            if .sticky == true then (if .acknowledged == true then "ack" else "alert" end)
+            elif .state == "stale" then "stale"
+            elif (.state == "running" or .state == "needs_you") then
+              ((if (.ttl // 0) > 0 then .ttl else 600 end)) as $thr |
+              (if ((.beats // []) | length) > 0 then
+                (if ($now - ((.beats // []) | max)) >= $thr then "stale" else .state end)
+               elif ((.ts // .since // 0) > 0 and ($now - (.ts // .since // 0)) >= $thr) then "stale"
+               else .state end)
+            else .state end;
+          def who_str:
+            [ (.harness // ""), (.model // "") ] | map(select(. != "")) | join("/");
+          def work_str:
+            [ (.task // ""), (.step // "") ] | map(select(. != "")) | join(":");
+          def row_cols($is_sub):
+            [
+              (eff_state + (if .stop_requested == true then ":stop" else "" end)),
+              (if who_str != "" then who_str else (.tool // "agent") end),
+              (if $is_sub then "  └ " + ((.role // .agent_type // .name // .agent) | tostring)
+               else ((if (.name // "") != "" then .name elif (.project // "") != "" then .project else (.detail // .session) end) | tostring) end),
+              (([ (if work_str != "" then "[" + work_str + "]" else "" end),
+                  (.detail // ""),
+                  (if .progress != null then "(" + (.progress|tostring) + "%)" else "" end),
+                  (if (.open // "") != "" then "↗" else "" end)
+                ] | map(select(. != "")) | join(" ")))
+            ];
+          (map(select((.parent_id // "") == "" and .kind != "subagent")) | sort_by(.state)) as $parents |
+          (map(select((.parent_id // "") != "" or .kind == "subagent"))) as $subs |
+          (
+            [ $parents[] as $p |
+              ($p | row_cols(false)),
+              ($subs | map(select((.parent_id // .session) == ($p.agent_id // $p.session) or (.parent_id // .session) == $p.session)) | sort_by(.state) | .[] | row_cols(true))
+            ] +
+            [ $subs[] as $s |
+              select(($parents | any((.agent_id // .session) == ($s.parent_id // $s.session) or .session == ($s.parent_id // $s.session))) | not) |
+              ($s | row_cols(true))
+            ]
+          ) | .[] | @tsv
+        ' "${files[@]}" \
+          | { if command -v column >/dev/null 2>&1; then column -t -s $'\t'; else cat; fi; }
+      fi
+      if [ ${#mfiles[@]} -gt 0 ]; then
+        jq -r -s '.[] | ["meter", .name, ((if .unit == "$" then "$" + (.value|tostring) + "/$" + (.max|tostring) else (.value|tostring) + "/" + (.max|tostring) + (.unit // "") end))] | @tsv' "${mfiles[@]}" \
+          | { if command -v column >/dev/null 2>&1; then column -t -s $'\t'; else cat; fi; }
+      fi
     fi ;;
   clear)
     shopt -s nullglob
     n=0
     for f in "$SLOTS"/*.json; do
       st="$(jq -r .state "$f" 2>/dev/null)"
+      sticky="$(jq -r '.sticky // false' "$f" 2>/dev/null)"
+      acked="$(jq -r '.acknowledged // false' "$f" 2>/dev/null)"
+      if [ "$sticky" = "true" ] && [ "$acked" != "true" ]; then continue; fi
       if [ "$st" = done ] || [ "$st" = idle ] || [ "$st" = error ]; then rm -f "$f"; n=$((n+1)); fi
     done
     echo "cleared $n" ;;
+  instructions|prompt|harness-instructions)
+    print_instructions "${HARNESS:-${TOOL:-${POS[0]:-codex}}}" ;;
   ""|-h|--help|help) usage ;;
   *) echo "agentpad: unknown command '$CMD' (try: agentpad --help)" >&2; exit 2 ;;
 esac

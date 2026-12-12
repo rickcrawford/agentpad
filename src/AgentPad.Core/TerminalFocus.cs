@@ -3,6 +3,7 @@ namespace AgentPad.Core
     using System;
     using System.Collections.Generic;
     using System.Diagnostics;
+    using System.IO;
     using System.Runtime.InteropServices;
 
     /// <summary>
@@ -210,6 +211,160 @@ end run";
         public static Boolean IsValidTty(String tty) =>
             !String.IsNullOrEmpty(tty)
             && System.Text.RegularExpressions.Regex.IsMatch(tty, @"^/dev/ttys?[0-9a-z]{1,6}$");
+
+        private static readonly HashSet<String> BlockedExecutableExtensions = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ".app", ".exe", ".bat", ".cmd", ".com", ".msi", ".ps1", ".vbs", ".js", ".jse", ".wsf", ".wsh", ".scr", ".command", ".sh",
+        };
+
+        /// <summary>
+        /// Validates an <c>--open</c> target so pressing a key can safely open an <c>http(s)://</c> URL or a local log/file
+        /// without shell interpolation, flag injection, or arbitrary binary execution.
+        /// </summary>
+        public static Boolean TryNormalizeOpenTarget(String raw, out String normalized, out Boolean isUrl)
+        {
+            normalized = "";
+            isUrl = false;
+            if (String.IsNullOrWhiteSpace(raw) || raw.Length > 2048)
+            {
+                return false;
+            }
+
+            var trimmed = raw.Trim();
+            for (var i = 0; i < trimmed.Length; i++)
+            {
+                if (trimmed[i] < 0x20 || trimmed[i] == 0x7F)
+                {
+                    return false;
+                }
+            }
+
+            if (trimmed.StartsWith("-", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)
+                    && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
+                    && !String.IsNullOrEmpty(uri.Host))
+                {
+                    normalized = uri.AbsoluteUri;
+                    isUrl = true;
+                    return true;
+                }
+
+                return false;
+            }
+
+            if (trimmed.Contains("://", StringComparison.Ordinal) || trimmed.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var path = trimmed;
+            if (path.StartsWith("~/", StringComparison.Ordinal) || path.StartsWith("~\\", StringComparison.Ordinal))
+            {
+                var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                if (!String.IsNullOrEmpty(home))
+                {
+                    path = Path.Combine(home, path.Substring(2));
+                }
+            }
+
+            if (!Path.IsPathRooted(path))
+            {
+                return false;
+            }
+
+            String full;
+            try
+            {
+                full = Path.GetFullPath(path);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+
+            if (full.StartsWith("-", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var ext = Path.GetExtension(full);
+            if (!String.IsNullOrEmpty(ext) && BlockedExecutableExtensions.Contains(ext))
+            {
+                return false;
+            }
+
+            if (!File.Exists(full) && !Directory.Exists(full))
+            {
+                return false;
+            }
+
+            normalized = full;
+            isUrl = false;
+            return true;
+        }
+
+        public static Boolean IsSafeOpenTarget(String raw) => TryNormalizeOpenTarget(raw, out _, out _);
+
+        public static Boolean OpenTarget(String raw)
+        {
+            if (!TryNormalizeOpenTarget(raw, out var target, out var isUrl))
+            {
+                return false;
+            }
+
+            try
+            {
+                if (OperatingSystem.IsMacOS())
+                {
+                    var psi = new ProcessStartInfo("/usr/bin/open")
+                    {
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                    };
+                    if (!isUrl && File.Exists(target))
+                    {
+                        // -t opens local files in the default text editor / viewer instead of executing them.
+                        psi.ArgumentList.Add("-t");
+                    }
+
+                    psi.ArgumentList.Add(target);
+                    using var p = Process.Start(psi);
+                    return true;
+                }
+
+                if (OperatingSystem.IsWindows())
+                {
+                    if (isUrl || Directory.Exists(target))
+                    {
+                        using var p = Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+                    }
+                    else
+                    {
+                        var psi = new ProcessStartInfo("notepad.exe") { UseShellExecute = false };
+                        psi.ArgumentList.Add(target);
+                        using var p = Process.Start(psi);
+                    }
+
+                    return true;
+                }
+
+                var xdg = new ProcessStartInfo("xdg-open") { UseShellExecute = false, CreateNoWindow = true };
+                xdg.ArgumentList.Add(target);
+                using var lx = Process.Start(xdg);
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
 
         private static class Win32
         {

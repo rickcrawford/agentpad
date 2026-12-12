@@ -13,6 +13,9 @@ namespace Loupedeck.AgentPadPlugin
             this.SetWidget(true);
             this.AddParameter("giant", "George (all 9 keys)", "Agent fun");
             this.AddParameter("parade", "George & Willow parade", "Agent fun");
+            this.AddParameter("laser", "George & Willow laser chase", "Agent fun");
+            this.AddParameter("cuddle", "George & Willow cuddle nap", "Agent fun");
+            this.AddParameter("peekaboo", "Box & bezel peekaboo", "Agent fun");
             this.AddParameter("star", "Shooting star", "Agent fun");
             this.AddParameter("confetti", "Confetti", "Agent fun");
         }
@@ -22,6 +25,9 @@ namespace Loupedeck.AgentPadPlugin
             var kind = Tail(actionParameter) switch
             {
                 "giant" => ShowKind.GiantCat,
+                "laser" => ShowKind.LaserChase,
+                "cuddle" => ShowKind.CatNapPile,
+                "peekaboo" => ShowKind.Peekaboo,
                 "star" => ShowKind.ShootingStar,
                 "confetti" => ShowKind.Confetti,
                 _ => ShowKind.CatParade,

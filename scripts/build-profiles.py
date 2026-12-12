@@ -175,6 +175,21 @@ def main() -> int:
             control(8, press="$AgentPad___Loupedeck.AgentPadPlugin.PlayShowCommand___giant"),
         ],
     )
+    keypad_page_3 = page(
+        "A7E179AD00034B2CA901000000000003",
+        "Pools & Gauges",
+        [
+            control(0, press="$AgentPad___Loupedeck.AgentPadPlugin.PoolControlCommand___pool_claude"),
+            control(1, press="$AgentPad___Loupedeck.AgentPadPlugin.PoolControlCommand___pool_codex"),
+            control(2, press="$AgentPad___Loupedeck.AgentPadPlugin.PoolControlCommand___pool_agy"),
+            control(3, press="$AgentPad___Loupedeck.AgentPadPlugin.PoolControlCommand___pool_deepseek"),
+            control(4, press="$AgentPad___Loupedeck.AgentPadPlugin.PoolControlCommand___meter_1"),
+            control(5, press="$AgentPad___Loupedeck.AgentPadPlugin.PoolControlCommand___meter_2"),
+            control(6, press="$AgentPad___Loupedeck.AgentPadPlugin.PoolControlCommand___pause"),
+            control(7, press="$AgentPad___Loupedeck.AgentPadPlugin.PoolControlCommand___stop"),
+            control(8, press="$AgentPad___Loupedeck.AgentPadPlugin.PoolControlCommand___ack_alerts"),
+        ],
+    )
 
     build_archive(
         out_dir / "AgentPad-Keypad.lp5",
@@ -183,7 +198,7 @@ def main() -> int:
         device_type="Loupedeck70",
         display_name="AgentPad",
         description="Nine live keys and controls for coding agents and sub-agents",
-        press_pages=[keypad_page_1, keypad_page_2],
+        press_pages=[keypad_page_1, keypad_page_2, keypad_page_3],
         rotate_pages=[],
     )
 

@@ -19,7 +19,7 @@ command -v jq >/dev/null 2>&1 || exit 0
 if [ -n "${3:-}" ]; then IN="$3"; elif [ ! -t 0 ]; then IN="$(cat)"; else IN='{}'; fi
 [ -n "$IN" ] || IN='{}'
 
-EVENT=""; SID=""; AID=""; ATYPE=""; CWD=""; PROJECT=""; NTYPE=""; TOOLNAME=""; MESSAGE=""; ERR=""; PROGRESS=""
+EVENT=""; SID=""; AID=""; ATYPE=""; CWD=""; PROJECT=""; NAME=""; HARNESS=""; MODEL=""; TASK=""; STEP=""; PARENT_ID=""; ROLE=""; NTYPE=""; TOOLNAME=""; MESSAGE=""; ERR=""; PROGRESS=""; TTL=""; OPEN_TARGET=""; STICKY=""; ALERT_LEVEL=""
 # One jq call pulls out every field we need, across the four tools' payload shapes.
 eval "$(printf '%s' "$IN" | jq -r '
   def s: if . == null then "" else tostring end;
@@ -30,11 +30,22 @@ eval "$(printf '%s' "$IN" | jq -r '
   "ATYPE=" + ((.agent_type // .subagent_type) | s | @sh),
   "CWD=" + ((.cwd // (.workspacePaths // [])[0]) | s | @sh),
   "PROJECT=" + ((.project) | s | clean | @sh),
+  "NAME=" + ((.name) | s | clean | @sh),
+  "HARNESS=" + ((.harness) | s | clean | @sh),
+  "MODEL=" + ((.model) | s | clean | @sh),
+  "TASK=" + ((.task) | s | clean | @sh),
+  "STEP=" + ((.step) | s | clean | @sh),
+  "PARENT_ID=" + ((.parent_id) | s | @sh),
+  "ROLE=" + ((.role) | s | clean | @sh),
   "NTYPE=" + ((.notification_type) | s | @sh),
   "TOOLNAME=" + ((.tool_name // .toolCall.name) | s | @sh),
   "MESSAGE=" + ((.message // .last_assistant_message // ."last-assistant-message") | s | clean | @sh),
   "ERR=" + ((.error_type // .error // .reason // (if .terminationReason == "error" then "error" else null end)) | s | clean | @sh),
-  "PROGRESS=" + ((.progress) | s | @sh)
+  "PROGRESS=" + ((.progress) | s | @sh),
+  "TTL=" + ((.ttl) | s | @sh),
+  "OPEN_TARGET=" + ((.open) | s | .[0:2048] | @sh),
+  "STICKY=" + ((if .sticky == true then "1" else "" end) | @sh),
+  "ALERT_LEVEL=" + ((.alert_level) | s | @sh)
 ' 2>/dev/null)" || exit 0
 EVENT="${EVENT_ARG:-${EVENT:-}}"
 CWD="${CWD:-$PWD}"
@@ -103,21 +114,37 @@ PREV='{}'; [ -f "$FILE" ] && PREV="$(cat "$FILE" 2>/dev/null || echo '{}')"
 TMP="$(mktemp "$DIR/.tmp.XXXXXX")" || { [ "$got_lock" = 1 ] && rmdir "$LOCK" 2>/dev/null; exit 0; }
 printf '%s' "$PREV" | jq -c \
   --arg tool "$TOOL" --arg kind "$KIND" --arg session "$SID" --arg agent "$AID" --arg agent_type "$ATYPE" \
-  --arg project "${PROJECT:-$(basename "$CWD")}" --arg cwd "$CWD" --arg state "$STATE" --arg event "$EVENT" \
+  --arg project "${PROJECT:-$(basename "$CWD")}" --arg name "$NAME" --arg harness "$HARNESS" --arg model "$MODEL" \
+  --arg task "$TASK" --arg step "$STEP" --arg parent_id "$PARENT_ID" --arg role "$ROLE" \
+  --arg ttl "$TTL" --arg open_t "$OPEN_TARGET" --arg sticky "$STICKY" --arg alevel "$ALERT_LEVEL" \
+  --arg cwd "$CWD" --arg state "$STATE" --arg event "$EVENT" \
   --arg detail "$DETAIL" --arg tty "$TTY" --arg progress "$PROGRESS" --argjson pid "${PID:-0}" --argjson now "$NOW" --argjson beat "$BEAT" \
   --argjson cli "${AGENTPAD_CLI:-0}" '
   (if type == "object" then . else {} end) as $p |
   ({
     tool: $tool, kind: $kind, session: $session, agent: $agent,
-    agent_type: (if $agent_type != "" then $agent_type else ($p.agent_type // "") end),
+    agent_type: (if $agent_type != "" then $agent_type elif $role != "" then $role else ($p.agent_type // "") end),
     project: $project, cwd: $cwd, state: $state, event: $event,
     detail: (if $detail != "" then $detail elif $state == ($p.state // "") then ($p.detail // "") else "" end),
     tty: (if $tty != "" then $tty else ($p.tty // "") end),
     pid: (if $cli == 1 then $pid elif $pid > 0 then $pid else ($p.pid // 0) end),
     ts: $now,
     since: (if $state == ($p.state // "") then ($p.since // $now) else $now end),
-    beats: ((($p.beats // []) + (if $beat == 1 then [$now] else [] end)) | map(select(. > $now - 120)) | .[-24:])
-  } + (if ($progress | test("^[0-9]+$")) then { progress: ($progress | tonumber) }
+    beats: ((($p.beats // []) + (if $beat == 1 then [$now] else [] end)) | map(select(. > $now - 86400)) | .[-24:])
+  }
+  + (if (($state == "running" or $state == "needs_you") and ($p.stop_requested == true)) then { stop_requested: true, stop_requested_at: ($p.stop_requested_at // 0) } else {} end)
+  + (if ($name != "" or ($p.name // "") != "") then { name: (if $name != "" then $name else $p.name end) } else {} end)
+  + (if ($harness != "" or ($p.harness // "") != "") then { harness: (if $harness != "" then $harness else $p.harness end) } else {} end)
+  + (if ($model != "" or ($p.model // "") != "") then { model: (if $model != "" then $model else $p.model end) } else {} end)
+  + (if ($task != "" or ($p.task // "") != "") then { task: (if $task != "" then $task else $p.task end) } else {} end)
+  + (if ($step != "" or ($p.step // "") != "") then { step: (if $step != "" then $step else $p.step end) } else {} end)
+  + (if ($open_t != "" or ($p.open // "") != "") then { open: (if $open_t != "" then $open_t else $p.open end) } else {} end)
+  + (if ($ttl | test("^[0-9]+$")) then { ttl: ($ttl | tonumber) } elif ($p.ttl != null) then { ttl: $p.ttl } else {} end)
+  + (if ($sticky == "1") then { sticky: true, alert_level: (if $alevel != "" then $alevel else "red" end), acknowledged: false, acknowledged_at: 0, acknowledged_by: "" }
+     elif ($p.sticky == true) then { sticky: true, alert_level: ($p.alert_level // "red"), acknowledged: ($p.acknowledged // false), acknowledged_at: ($p.acknowledged_at // 0), acknowledged_by: ($p.acknowledged_by // "") } else {} end)
+  + (if ($parent_id != "" or $kind == "subagent") then { parent_id: (if $parent_id != "" then $parent_id else $session end) } else {} end)
+  + (if ($role != "" or ($p.role // "") != "") then { role: (if $role != "" then $role else $p.role end) } else {} end)
+  + (if ($progress | test("^[0-9]+$")) then { progress: ($progress | tonumber) }
        elif ($state == "running" and ($p.progress != null)) then { progress: $p.progress }
        else {} end))' > "$TMP" 2>/dev/null && mv "$TMP" "$FILE" && chmod 600 "$FILE" 2>/dev/null
 rm -f "$TMP" 2>/dev/null
