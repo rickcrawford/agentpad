@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## v0.2.0 (2026-12-12)
 
 - `agentpad_status` and the `agentpad` CLI now take optional `name` (falling back to `detail`), `harness`, `model`, `task`, `step`, `ttl` (dead-man timer, default 10 minutes), `open` (`--open`, `--open-log`, `--open-pr` for `http(s)://` URLs and local log files), and `sticky` alongside `parent_id`, `role`, `progress`, and `detail`. Keys now show elapsed time (`18m`, `18m · 64%`, `wait 4m`), and every `agentpad_status` call returns `{paused, stop_requested}`.
 - Sub-agents reported with `parent_id` nest under their parent in `agentpad_list_agents`, `agentpad list`, and on the parent's keypad tile (`3 sub · 1 wait`). Tapping a parent key with two or more active sub-agents opens a drill-down view with the parent on Key 1 (`← back`) and its active children across Keys 2 through 9.

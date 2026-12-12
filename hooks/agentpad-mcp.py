@@ -1005,7 +1005,7 @@ def handle_request(msg: dict) -> dict | None:
             result = {
                 "protocolVersion": proto,
                 "capabilities": {"tools": {}, "resources": {}, "prompts": {}},
-                "serverInfo": {"name": "agentpad", "version": "0.3.0"},
+                "serverInfo": {"name": "agentpad", "version": "0.2.0"},
                 "instructions": HARNESS_INSTRUCTIONS,
             }
         elif method == "ping":
