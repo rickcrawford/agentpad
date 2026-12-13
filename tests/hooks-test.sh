@@ -252,9 +252,20 @@ printf '%s' "$STEP2_OUT" | jq -e '.paused == true and .stop_requested == true' >
   && { pass=$((pass+1)); echo "  ok   agentpad_status preserves ttl, open, and stop_requested and returns pause/stop flags"; } \
   || { fail=$((fail+1)); echo "  FAIL status stop_requested/ttl/open: $STEP2_OUT"; }
 
-# Sticky alert ignores `agentpad clear` until acknowledged
+# Headless / non-TTY hook calls must still record the caller's live non-shell PID (not 0),
+# and stale non-sticky items must be cleared by `agentpad clear` and auto-reaped once overdue > 3m.
+printf '%s' '{"hookEventName":"PreInvocation","conversationId":"headless-agy","cwd":"/tmp"}' | "$HOOK" agy
+check "headless hook records non-zero caller PID and cwd_exists" headless-agy '.pid > 0 and .cwd_exists == true'
+
 "$AP" clear >/dev/null
-check "unacknowledged sticky alert survives clear" inc-5615 '.sticky == true and .acknowledged == false and .open == "http://127.0.0.1:8765/tasks/engine-5615"'
+gone "agentpad clear removes stale slots alongside done/idle/error" p-5615
+check "unacknowledged sticky alert still survives clear" inc-5615 '.sticky == true and .acknowledged == false and .open == "http://127.0.0.1:8765/tasks/engine-5615"'
+
+VERY_OLD_BEAT=$(( $(date +%s) - 900 ))
+printf '%s\n' '{"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"agentpad_status","arguments":{"state":"working","agent_id":"abandoned-sub","detail":"old run"}}}' | "$AP" mcp >/dev/null
+jq --argjson b "$VERY_OLD_BEAT" '.beats = [$b] | .ts = $b | .since = $b' "$SLOTS/abandoned-sub.json" > "$SLOTS/.ab.tmp" && mv "$SLOTS/.ab.tmp" "$SLOTS/abandoned-sub.json"
+printf '%s\n' '{"jsonrpc":"2.0","id":34,"method":"tools/call","params":{"name":"agentpad_list_agents","arguments":{}}}' | "$AP" mcp >/dev/null
+gone "MCP list_agents auto-reaps stale slots overdue past 3m grace window" abandoned-sub
 "$AP" resume >/dev/null
 
 # Harness instructions & JSON list output (CLI + MCP initialize/prompts/resources)

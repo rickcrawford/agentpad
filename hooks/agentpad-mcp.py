@@ -27,6 +27,7 @@ METERS_DIR = ROOT / "meters"
 MODE_FILE = ROOT / "mode.json"
 
 STALE_BEAT_SECONDS = 600
+STALE_GRACE_SECONDS = 180
 KNOWN_POOLS = ("claude", "codex", "agy", "deepseek")
 POOL_LEVELS = ("on", "low", "off")
 
@@ -660,13 +661,37 @@ def format_agent_entry(rec: dict, now: int) -> dict:
     return out
 
 
+def stale_overdue_seconds(rec: dict, now: int) -> int:
+    if rec.get("sticky"):
+        return 0
+    st = rec.get("state", "idle")
+    if st == "stale" or rec.get("stale") is True:
+        anchor = int(rec.get("ts") or rec.get("since") or 0)
+        return max(0, now - anchor) if anchor > 0 else 0
+    if st not in ("running", "needs_you"):
+        return 0
+    ttl = int(rec.get("ttl") or 0)
+    threshold = ttl if ttl > 0 else STALE_BEAT_SECONDS
+    beats = [int(b) for b in rec.get("beats", []) if isinstance(b, (int, float))]
+    age = (now - max(beats)) if beats else (now - int(rec.get("ts") or rec.get("since") or now))
+    return max(0, age - threshold) if age >= threshold else 0
+
+
 def list_agents(now: int | None = None) -> dict:
     cur = int(time.time()) if now is None else int(now)
     raw_records = []
     if SLOTS_DIR.exists():
         for f in sorted(SLOTS_DIR.glob("*.json")):
             try:
-                raw_records.append(json.loads(f.read_text(encoding="utf-8")))
+                rec = json.loads(f.read_text(encoding="utf-8"))
+                if not rec.get("sticky"):
+                    if rec.get("cwd_exists") is True and rec.get("cwd") and not Path(str(rec["cwd"])).is_dir():
+                        f.unlink(missing_ok=True)
+                        continue
+                    if is_stale_record(rec, cur) and stale_overdue_seconds(rec, cur) > STALE_GRACE_SECONDS:
+                        f.unlink(missing_ok=True)
+                        continue
+                raw_records.append(rec)
             except Exception:
                 pass
 
@@ -1005,7 +1030,7 @@ def handle_request(msg: dict) -> dict | None:
             result = {
                 "protocolVersion": proto,
                 "capabilities": {"tools": {}, "resources": {}, "prompts": {}},
-                "serverInfo": {"name": "agentpad", "version": "0.2.0"},
+                "serverInfo": {"name": "agentpad", "version": "0.2.1"},
                 "instructions": HARNESS_INSTRUCTIONS,
             }
         elif method == "ping":

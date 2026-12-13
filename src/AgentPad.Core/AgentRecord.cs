@@ -34,6 +34,7 @@ namespace AgentPad.Core
         public String Step { get; set; } = "";
         public String Project { get; set; } = "";
         public String Cwd { get; set; } = "";
+        public Boolean CwdExisted { get; set; }
         public AgentState State { get; set; } = AgentState.Idle;
         public Boolean ExplicitStale { get; set; }
         public String Event { get; set; } = "";
@@ -202,6 +203,23 @@ namespace AgentPad.Core
             return anchor > 0 ? Math.Max(0, nowSeconds - anchor) : 0;
         }
 
+        /// <summary>Seconds elapsed after this record crossed its stale threshold (0 when not yet stale).</summary>
+        public Double StaleOverdueSeconds(Double nowSeconds)
+        {
+            if (!this.IsStale(nowSeconds))
+            {
+                return 0;
+            }
+
+            if (this.ExplicitStale)
+            {
+                var anchor = this.Ts > 0 ? this.Ts : this.Since;
+                return anchor > 0 ? Math.Max(0, nowSeconds - anchor) : 0;
+            }
+
+            return Math.Max(0, this.StaleSeconds(nowSeconds) - this.EffectiveStaleSeconds);
+        }
+
         /// <summary>Creates a fresh lifecycle-safe copy from a cached parsed record so <see cref="SlotStore.Apply"/> can mutate <c>State</c>, <c>Since</c>, <c>Beats</c>, and <c>Subagents</c> without polluting the file cache.</summary>
         public AgentRecord CloneForApply() => new()
         {
@@ -221,6 +239,7 @@ namespace AgentPad.Core
             Step = this.Step,
             Project = this.Project,
             Cwd = this.Cwd,
+            CwdExisted = this.CwdExisted,
             State = this.State,
             ExplicitStale = this.ExplicitStale,
             Event = this.Event,
@@ -289,6 +308,7 @@ namespace AgentPad.Core
                 Step = Str(r, "step"),
                 Project = Str(r, "project"),
                 Cwd = Str(r, "cwd"),
+                CwdExisted = Bool(r, "cwd_exists"),
                 State = explicitStale && String.Equals(rawState, "stale", StringComparison.Ordinal) ? AgentState.Running : ParseState(rawState),
                 ExplicitStale = explicitStale,
                 Event = Str(r, "event"),

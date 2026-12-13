@@ -285,12 +285,13 @@ switch ($cmd) {
         $nowTs = [int64][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
         $all = @($files | ForEach-Object { Get-Content -Raw $_.FullName | ConvertFrom-Json })
         function Get-EffState($o) {
-            if ($o.state -eq 'stale') { return 'stale' }
+            if ($o.state -eq 'stale' -or $o.stale -eq $true) { return 'stale' }
             if ($o.state -in @('running', 'needs_you')) {
+                $thr = if ($o.ttl -and [int64]$o.ttl -gt 0) { [int64]$o.ttl } else { 600L }
                 if ($o.beats -and $o.beats.Count -gt 0) {
                     $maxB = ($o.beats | Measure-Object -Maximum).Maximum
-                    if (($nowTs - [int64]$maxB) -ge 600) { return 'stale' }
-                } elseif (($o.ts -or $o.since) -and ($nowTs - [int64](if ($o.ts) { $o.ts } else { $o.since })) -ge 600) {
+                    if (($nowTs - [int64]$maxB) -ge $thr) { return 'stale' }
+                } elseif (($o.ts -or $o.since) -and ($nowTs - [int64](if ($o.ts) { $o.ts } else { $o.since })) -ge $thr) {
                     return 'stale'
                 }
             }
@@ -331,11 +332,22 @@ switch ($cmd) {
     }
     'clear' {
         $n = 0
+        $nowTs = [int64][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
         if (Test-Path $slots) {
             foreach ($f in Get-ChildItem -Path $slots -Filter '*.json') {
                 $obj = Get-Content -Raw $f.FullName | ConvertFrom-Json
                 if ($obj.sticky -eq $true -and $obj.acknowledged -ne $true) { continue }
-                if ($obj.state -in @('done', 'idle', 'error')) { Remove-Item -Force $f.FullName; $n++ }
+                $isStale = ($obj.state -eq 'stale' -or $obj.stale -eq $true)
+                if (-not $isStale -and $obj.state -in @('running', 'needs_you')) {
+                    $thr = if ($obj.ttl -and [int64]$obj.ttl -gt 0) { [int64]$obj.ttl } else { 600L }
+                    if ($obj.beats -and $obj.beats.Count -gt 0) {
+                        $maxB = ($obj.beats | Measure-Object -Maximum).Maximum
+                        if (($nowTs - [int64]$maxB) -ge $thr) { $isStale = $true }
+                    } elseif (($obj.ts -or $obj.since) -and ($nowTs - [int64](if ($obj.ts) { $obj.ts } else { $obj.since })) -ge $thr) {
+                        $isStale = $true
+                    }
+                }
+                if ($isStale -or $obj.state -in @('done', 'idle', 'error')) { Remove-Item -Force $f.FullName; $n++ }
             }
         }
         Write-Output "cleared $n"

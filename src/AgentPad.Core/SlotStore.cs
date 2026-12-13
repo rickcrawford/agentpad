@@ -20,7 +20,7 @@ namespace AgentPad.Core
         public static readonly TimeSpan ErrorTtl = TimeSpan.FromMinutes(3);
         public static readonly TimeSpan SubagentDoneTtl = DefaultDoneTtl;
         public static readonly TimeSpan SessionDoneToIdle = DefaultDoneTtl;
-        public static readonly TimeSpan StaleTtl = TimeSpan.FromHours(12);
+        public static readonly TimeSpan StaleTtl = TimeSpan.FromMinutes(3);
         public static readonly TimeSpan StickyAlertTtl = TimeSpan.FromDays(7);
         public static readonly TimeSpan AcknowledgedAlertDiskTtl = TimeSpan.FromHours(2);
         public const Int64 MaxSlotFileBytes = 65536;
@@ -339,7 +339,8 @@ namespace AgentPad.Core
                     pidDead = !alive;
                 }
 
-                if (age > StaleTtl.TotalSeconds || pidDead)
+                var cwdGone = r.CwdExisted && !String.IsNullOrEmpty(r.Cwd) && !System.IO.Directory.Exists(r.Cwd);
+                if (pidDead || cwdGone)
                 {
                     expired.Add(r.Key);
                     continue;
@@ -393,6 +394,25 @@ namespace AgentPad.Core
                     var childBeats = parent.Subagents.SelectMany(r => r.Beats);
                     parent.Beats = parent.Beats.Concat(childBeats).Distinct().OrderBy(b => b).ToList();
                 }
+            }
+
+            // Reap abandoned / finished items that turned stale and lingered past StaleTtl (default 3m after stale)
+            // so dead sessions and in-process sub-agents never stick to keys forever.
+            var staleExpired = false;
+            for (var i = keep.Count - 1; i >= 0; i--)
+            {
+                var r = keep[i];
+                if (!r.Sticky && r.IsStale(now) && r.StaleOverdueSeconds(now) > StaleTtl.TotalSeconds)
+                {
+                    expired.Add(r.Key);
+                    keep.RemoveAt(i);
+                    staleExpired = true;
+                }
+            }
+
+            if (staleExpired)
+            {
+                LinkSubagents(keep);
             }
 
             return keep;

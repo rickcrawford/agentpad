@@ -138,11 +138,13 @@ if ((Test-Path (Join-Path $HomeDir '.gemini\antigravity-cli')) -or (Get-Command 
     if ($Uninstall) { $Obj.Remove('agentpad') }
     else {
         $Cmd = "powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$HookScript`" agy"
-        $h = @{ type = 'command'; command = $Cmd; timeout = 5 }
         $Obj['agentpad'] = @{
             enabled = $true
-            SessionStart = @($h); PreInvocation = @($h); Stop = @($h)
-            PreToolUse = @(@{ matcher = '.*'; hooks = @($h) })
+            SessionStart = @(@{ type = 'command'; command = "$Cmd SessionStart"; timeout = 5 })
+            PreInvocation = @(@{ type = 'command'; command = "$Cmd PreInvocation"; timeout = 5 })
+            Stop = @(@{ type = 'command'; command = "$Cmd Stop"; timeout = 5 })
+            PreToolUse = @(@{ matcher = '.*'; hooks = @(@{ type = 'command'; command = "$Cmd PreToolUse"; timeout = 5 }) })
+            PostToolUse = @(@{ matcher = '.*'; hooks = @(@{ type = 'command'; command = "$Cmd PostToolUse"; timeout = 5 }) })
         }
     }
     Write-Config $f ($Obj | ConvertTo-Json -Depth 10)
