@@ -1,5 +1,11 @@
 # Release Notes
 
+## v0.2.1 (2026-12-12)
+
+- Fixed headless and child agent sessions sticking to keypad slots as `stale` after finishing. `agent-status` now records the immediate non-shell caller PID even when the process has no controlling TTY (instead of `0` or an outer parent terminal PID), tracks ephemeral worktree directories (`cwd_exists`) so removed worktrees clear right away, and passes explicit event names (`SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, `Stop`) in Antigravity (`agy`) hook configs.
+- Non-sticky `stale` slots now clear automatically 3 minutes after crossing their heartbeat `ttl` instead of staying on the board for 12 hours, while active sub-agent beats keep waiting parent sessions fresh. **Clear Done**, `agentpad clear`, and tapping an orphaned `stale` key also remove stale slots right away, and stale slots no longer count as active running jobs on the closed workspace tile.
+- Moved George's waving arm and Willow's reaching arm behind their bodies and heads in the **Box & Bezel Peekaboo** (`Peekaboo`) 9-key show so their faces and eyes stay unobstructed, outlined the open cardboard flaps, and moved the peekaboo star and heart out of the top bezel gap into Key 2.
+
 ## v0.2.0 (2026-12-12)
 
 - `agentpad_status` and the `agentpad` CLI now take optional `name` (falling back to `detail`), `harness`, `model`, `task`, `step`, `ttl` (dead-man timer, default 10 minutes), `open` (`--open`, `--open-log`, `--open-pr` for `http(s)://` URLs and local log files), and `sticky` alongside `parent_id`, `role`, `progress`, and `detail`. Keys now show elapsed time (`18m`, `18m · 64%`, `wait 4m`), and every `agentpad_status` call returns `{paused, stop_requested}`.

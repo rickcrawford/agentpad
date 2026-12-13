@@ -41,7 +41,8 @@ try {
     if (-not $project) { $project = Split-Path -Leaf $cwd }
     $nameField = Clean $in.name
     $harnessField = Clean $in.harness
-    $modelField = Clean $in.model
+    $rawModelName = if ($in.modelName -and ([string]$in.modelName) -ne 'auto') { $in.modelName } else { $null }
+    $modelField = Clean (FirstVal @($in.model, $rawModelName))
     $taskField = Clean $in.task
     $stepField = Clean $in.step
     $parentIdField = FirstVal @($in.parent_id)
@@ -54,8 +55,9 @@ try {
     $tcName = if ($in.toolCall) { $in.toolCall.name } else { $null }
     $toolName = FirstVal @($in.tool_name, $tcName)
     $msg = Clean (FirstVal @($in.message, $in.last_assistant_message, $in.'last-assistant-message'))
-    $termErr = if ($in.terminationReason -eq 'error') { 'error' } else { $null }
+    $termErr = if ($in.terminationReason -and ([string]$in.terminationReason) -ieq 'error') { 'error' } else { $null }
     $err = Clean (FirstVal @($in.error_type, $in.error, $in.reason, $termErr))
+    $cwdExists = [bool]($cwd -and (Test-Path -LiteralPath $cwd -PathType Container))
 
     # Walk up from this PowerShell process to find the agent process PID (for crash cleanup & Win32 window focus).
     $agentPid = 0
@@ -85,8 +87,8 @@ try {
     switch ($ev) {
         'SessionStart' { $state = 'idle'; $detail = '' }
         { $_ -in @('UserPromptSubmit', 'BeforeAgent', 'PreInvocation') } { $state = 'running'; $detail = '' }
-        { $_ -in @('PreToolUse', 'BeforeTool') } { $state = 'running'; $beat = 1 }
-        { $_ -in @('PostToolUse', 'AfterTool', 'PostToolUseFailure', 'PermissionDenied', 'SubagentStart') } { $state = 'running' }
+        { $_ -in @('PreToolUse', 'BeforeTool', 'PostToolUse', 'AfterTool') } { $state = 'running'; $beat = 1 }
+        { $_ -in @('PostToolUseFailure', 'PermissionDenied', 'SubagentStart') } { $state = 'running' }
         { $_ -in @('PermissionRequest', 'approval-requested') } { $state = 'needs_you' }
         'Notification' {
             if ($ntype -in @('permission_prompt', 'elicitation_dialog', 'elicitation_url_dialog', 'agent_needs_input', 'ToolPermission', '')) {
@@ -155,6 +157,9 @@ try {
             ts         = $now
             since      = if ($state -eq $prevState -and $prev.since) { [int64]$prev.since } else { $now }
             beats      = [int64[]]@($beats)
+        }
+        if ($cwdExists -or ($prev -and $prev.cwd_exists -eq $true -and $prev.cwd -eq $cwd)) {
+            $outObj['cwd_exists'] = $true
         }
         $effName = if ($nameField) { $nameField } elseif ($prev -and $prev.name) { [string]$prev.name } else { '' }
         $effHarness = if ($harnessField) { $harnessField } elseif ($prev -and $prev.harness) { [string]$prev.harness } else { '' }

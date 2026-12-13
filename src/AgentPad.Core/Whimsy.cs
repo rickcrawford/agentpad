@@ -1183,9 +1183,20 @@ namespace AgentPad.Core
             // Back interior of cardboard box (drawn behind George).
             c.FillRoundRect(X(118), Y(boxRimY - 8), 170 * s, 96 * s, 6 * s, BoxInside);
 
-            // George popping out of the box (Keys 5 & 8).
+            // George popping out of the box (Keys 5, 6 & 8).
             if (pop > 4.0)
             {
+                // Draw George's waving arm BEHIND his torso and head so it emerges cleanly from behind his shoulder into Key 6.
+                if (pop > 90.0)
+                {
+                    var wave = Math.Sin(t * 10.5) * 14.0;
+                    var wx = 330.0 + (wave * 0.65);
+                    var wy = gHeadY + 18.0 - Math.Abs(wave * 0.45);
+                    c.Line(X(248), Y(gHeadY + 62), X(wx), Y(wy), (22 * s) + (2 * o * 0.8), Ink);
+                    c.Line(X(248), Y(gHeadY + 62), X(wx), Y(wy), 22 * s, Fur);
+                    GiantPaw(c, X(wx), Y(wy), s * 0.66, o * 0.85, PawFur);
+                }
+
                 var earL0 = (X(203 - 66), Y(gHeadY - 22));
                 var earL1 = (X(203 - 56), Y(gHeadY - 82));
                 var earL2 = (X(203 - 14), Y(gHeadY - 54));
@@ -1240,42 +1251,34 @@ namespace AgentPad.Core
             }
 
             // Kraft cardboard box front + angled open flaps in Keys 7, 8, 9 (occludes George's lower torso!).
+            Span<(Double x, Double y)> flapL = stackalloc (Double x, Double y)[5]
+            {
+                (X(114), Y(boxRimY + 4)), (X(76), Y(boxRimY + 24)), (X(84), Y(boxRimY + 42)), (X(118), Y(boxRimY + 22)), (X(114), Y(boxRimY + 4)),
+            };
+            Span<(Double x, Double y)> flapR = stackalloc (Double x, Double y)[5]
+            {
+                (X(292), Y(boxRimY + 4)), (X(330), Y(boxRimY + 24)), (X(322), Y(boxRimY + 42)), (X(288), Y(boxRimY + 22)), (X(292), Y(boxRimY + 4)),
+            };
+            c.Polyline(flapL, o * 1.7, Ink);
+            c.Polyline(flapR, o * 1.7, Ink);
             c.FillRoundRect(X(114) - o, Y(boxRimY) - o, (178 * s) + (2 * o), (104 * s) + (2 * o), 8 * s, Ink);
+            c.FillPolygon(flapL.Slice(0, 4), BoxFlap);
+            c.FillPolygon(flapR.Slice(0, 4), BoxFlap);
             c.FillRoundRect(X(114), Y(boxRimY), 178 * s, 104 * s, 7 * s, BoxFront);
             c.FillRoundRect(X(176), Y(boxRimY + 26), 54 * s, 18 * s, 3 * s, BoxTape);
-
-            Span<(Double x, Double y)> flapL = stackalloc (Double x, Double y)[4]
-            {
-                (X(114), Y(boxRimY + 4)), (X(76), Y(boxRimY + 24)), (X(84), Y(boxRimY + 42)), (X(118), Y(boxRimY + 22)),
-            };
-            Span<(Double x, Double y)> flapR = stackalloc (Double x, Double y)[4]
-            {
-                (X(292), Y(boxRimY + 4)), (X(330), Y(boxRimY + 24)), (X(322), Y(boxRimY + 42)), (X(288), Y(boxRimY + 22)),
-            };
-            c.FillPolygon(flapL, BoxFlap);
-            c.FillPolygon(flapR, BoxFlap);
             c.Line(X(114), Y(boxRimY + 2), X(292), Y(boxRimY + 2), 3.4 * s, Ink);
 
-            // George's paws gripping the box rim & waving hello once popped!
+            // George's front paw(s) gripping the box rim inside Key 8!
             if (pop > 18.0)
             {
-                GiantPaw(c, X(142), Y(boxRimY + 2), s * 0.62, o * 0.85, PawFur);
-                if (pop > 90.0)
+                GiantPaw(c, X(162), Y(boxRimY + 2), s * 0.60, o * 0.85, PawFur);
+                if (pop <= 90.0)
                 {
-                    var wave = Math.Sin(t * 10.5) * 14.0;
-                    var wx = 274.0 + (wave * 0.45);
-                    var wy = gHeadY + 12.0 - Math.Abs(wave * 0.35);
-                    c.Line(X(246), Y(gHeadY + 48), X(wx), Y(wy), (22 * s) + (2 * o * 0.8), Ink);
-                    c.Line(X(246), Y(gHeadY + 48), X(wx), Y(wy), 22 * s, Fur);
-                    GiantPaw(c, X(wx), Y(wy), s * 0.64, o * 0.85, PawFur);
-                }
-                else
-                {
-                    GiantPaw(c, X(264), Y(boxRimY + 2), s * 0.62, o * 0.85, PawFur);
+                    GiantPaw(c, X(244), Y(boxRimY + 2), s * 0.60, o * 0.85, PawFur);
                 }
             }
 
-            // Willow peeking upside-down from the top bezel across Keys 1 & 2, reaching a silver paw down!
+            // Willow peeking upside-down from the top bezel across Keys 1 & 2, reaching a silver paw out from behind her body!
             if (t >= 0.65 && t <= duration - 0.35)
             {
                 var wIn = Math.Clamp((t - 0.65) / 0.55, 0, 1);
@@ -1284,6 +1287,14 @@ namespace AgentPad.Core
                 var whx = 128.0 + (Math.Sin(t * 2.2) * 10.0);
                 var why = -62.0 + (116.0 * wDrop);
 
+                // Draw Willow's reaching arm BEHIND her body and head so the shoulder joint tucks behind her torso.
+                var reach = Math.Sin(t * 7.5) * 12.0;
+                var px = whx + 94.0 + (reach * 0.35);
+                var py = why + 34.0 + (reach * 0.55);
+                c.Line(X(whx + 44), Y(why - 10), X(px), Y(py), (20 * s) + (2 * o * 0.8), Ink);
+                c.Line(X(whx + 44), Y(why - 10), X(px), Y(py), 20 * s, WillowCoat.Fur);
+                GiantPaw(c, X(px), Y(py), s * 0.58, o * 0.8, WillowCoat.Paw, flipY: -1.0);
+
                 var wEarL0 = (X(whx - 48), Y(why + 22));
                 var wEarL1 = (X(whx - 58), Y(why + 44));
                 var wEarL2 = (X(whx - 16), Y(why + 50));
@@ -1291,11 +1302,14 @@ namespace AgentPad.Core
                 var wEarR1 = (X(whx + 58), Y(why + 44));
                 var wEarR2 = (X(whx + 48), Y(why + 22));
 
+                c.FillEllipse(X(whx), Y(why - 44), (58 * s) + o, (38 * s) + o, Ink);
                 c.FillEllipse(X(whx), Y(why), (64 * s) + o, (52 * s) + o, Ink);
                 c.FillEllipse(X(whx), Y(why - 12), (70 * s) + o, (40 * s) + o, Ink);
                 FillRoundedTri(c, wEarL0, wEarL1, wEarL2, (8 * s) + (o * 0.8), Ink);
                 FillRoundedTri(c, wEarR0, wEarR1, wEarR2, (8 * s) + (o * 0.8), Ink);
 
+                c.FillEllipse(X(whx), Y(why - 44), 58 * s, 38 * s, WillowCoat.Fur);
+                c.FillEllipse(X(whx), Y(why - 48), 36 * s, 24 * s, WillowCoat.Belly);
                 c.FillEllipse(X(whx), Y(why), 64 * s, 52 * s, WillowCoat.Fur);
                 c.FillEllipse(X(whx), Y(why - 12), 70 * s, 40 * s, WillowCoat.Fur);
                 FillRoundedTri(c, wEarL0, wEarL1, wEarL2, 8 * s, WillowCoat.Fur);
@@ -1316,19 +1330,11 @@ namespace AgentPad.Core
                     c.FillCircle(X(ex - 4.2), Y(ey - 3.6), 4.0 * s, PureWhite);
                 }
 
-                // Playful silver paw reaching down from Key 2 toward Key 5!
-                var reach = Math.Sin(t * 7.5) * 14.0;
-                var px = whx + 68.0 + (reach * 0.35);
-                var py = why + 56.0 + Math.Max(0, reach);
-                c.Line(X(whx + 42), Y(why + 10), X(px), Y(py), (20 * s) + (2 * o * 0.8), Ink);
-                c.Line(X(whx + 42), Y(why + 10), X(px), Y(py), 20 * s, WillowCoat.Fur);
-                GiantPaw(c, X(px), Y(py), s * 0.58, o * 0.8, WillowCoat.Paw, flipY: -1.0);
-
                 if (pop > 90.0 && wDrop > 0.85)
                 {
                     var pulse = 0.65 + (0.35 * Math.Sin(t * 9.0));
-                    Star(c, X(242), Y(134), 10 * pulse * s, FlameCore);
-                    Heart(c, X(182), Y(122), 11 * pulse * s, Blush);
+                    Heart(c, X(236), Y(40), 10.5 * pulse * s, Blush);
+                    Star(c, X(208), Y(22), 9.0 * pulse * s, FlameCore);
                 }
             }
         }

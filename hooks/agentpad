@@ -517,13 +517,21 @@ case "$CMD" in
     fi ;;
   clear)
     shopt -s nullglob
+    NOW_TS="$(date +%s)"
     n=0
     for f in "$SLOTS"/*.json; do
-      st="$(jq -r .state "$f" 2>/dev/null)"
-      sticky="$(jq -r '.sticky // false' "$f" 2>/dev/null)"
-      acked="$(jq -r '.acknowledged // false' "$f" 2>/dev/null)"
-      if [ "$sticky" = "true" ] && [ "$acked" != "true" ]; then continue; fi
-      if [ "$st" = done ] || [ "$st" = idle ] || [ "$st" = error ]; then rm -f "$f"; n=$((n+1)); fi
+      should_clear="$(jq -r --argjson now "$NOW_TS" '
+        if (.sticky == true and .acknowledged != true) then "0"
+        elif (.state == "done" or .state == "idle" or .state == "error" or .state == "stale" or .stale == true) then "1"
+        elif (.state == "running" or .state == "needs_you") then
+          ((if (.ttl // 0) > 0 then .ttl else 600 end)) as $thr |
+          (if ((.beats // []) | length) > 0 then
+            (if ($now - ((.beats // []) | max)) >= $thr then "1" else "0" end)
+           elif ((.ts // .since // 0) > 0 and ($now - (.ts // .since // 0)) >= $thr) then "1"
+           else "0" end)
+        else "0" end
+      ' "$f" 2>/dev/null || echo 0)"
+      if [ "$should_clear" = "1" ]; then rm -f "$f"; n=$((n+1)); fi
     done
     echo "cleared $n" ;;
   instructions|prompt|harness-instructions)

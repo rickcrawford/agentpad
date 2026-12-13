@@ -131,11 +131,12 @@ if [ -d "$HOME/.gemini/antigravity-cli" ] || command -v agy >/dev/null; then
     write "$f" "$(printf '%s' "$j" | jq 'del(.agentpad)')"
   else
     write "$f" "$(printf '%s' "$j" | jq --arg cmd "\"$BIN\" agy" '
-      ({ type: "command", command: $cmd, timeout: 5 }) as $h |
+      def h($ev): { type: "command", command: ($cmd + " " + $ev), timeout: 5 };
       .agentpad = {
         enabled: true,
-        SessionStart: [$h], PreInvocation: [$h], Stop: [$h],
-        PreToolUse: [{ matcher: ".*", hooks: [$h] }]
+        SessionStart: [h("SessionStart")], PreInvocation: [h("PreInvocation")], Stop: [h("Stop")],
+        PreToolUse: [{ matcher: ".*", hooks: [h("PreToolUse")] }],
+        PostToolUse: [{ matcher: ".*", hooks: [h("PostToolUse")] }]
       }')"
   fi
 fi

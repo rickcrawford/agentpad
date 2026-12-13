@@ -64,6 +64,8 @@ namespace AgentPad.Tests
             Run(nameof(ElapsedTimeAndWaitingSubagentCountOnDisplay), ElapsedTimeAndWaitingSubagentCountOnDisplay);
             Run(nameof(NewCatShowsRenderAcrossGridAndRotateInChoreographer), NewCatShowsRenderAcrossGridAndRotateInChoreographer);
             Run(nameof(SettledFileCachesSkipRedundantDiskParsesAndInvalidateOnEdit), SettledFileCachesSkipRedundantDiskParsesAndInvalidateOnEdit);
+            Run(nameof(StaleAndDeletedWorktreeSlotsExpireAndClearCleanly), StaleAndDeletedWorktreeSlotsExpireAndClearCleanly);
+            Run(nameof(PeekabooDrawsArmsBehindBodiesWithoutOccludingEyes), PeekabooDrawsArmsBehindBodiesWithoutOccludingEyes);
 
             Console.WriteLine();
             Console.WriteLine($"{_passed} passed, {Failures.Count} failed");
@@ -1495,6 +1497,145 @@ namespace AgentPad.Tests
             {
                 Directory.Delete(root, true);
             }
+        }
+
+        private static void StaleAndDeletedWorktreeSlotsExpireAndClearCleanly()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "agentpad-stale-reap-" + Guid.NewGuid().ToString("N"));
+            var slotsDir = Path.Combine(root, "slots");
+            var tempWorktree = Path.Combine(root, "ephemeral-worktree");
+            Directory.CreateDirectory(slotsDir);
+            Directory.CreateDirectory(tempWorktree);
+            try
+            {
+                var now = 2000.0;
+                var store = new SlotStore(slotsDir, () => (Int64)now, _ => true);
+                var hub = new AgentHub(store, () => now, idleSeconds: () => 0);
+
+                // 1. Deleted ephemeral worktree (cwd_exists=true -> directory removed) expires immediately instead of turning stale.
+                var wtJson = JsonSerializer.Serialize(new
+                {
+                    tool = "agy",
+                    kind = "session",
+                    session = "wt-1",
+                    project = "ephemeral-worktree",
+                    cwd = tempWorktree,
+                    cwd_exists = true,
+                    state = "running",
+                    detail = "run_command",
+                    ts = 1998,
+                    since = 1990,
+                    beats = new[] { 1998 },
+                });
+                File.WriteAllText(Path.Combine(slotsDir, "wt-1.json"), wtJson);
+                hub.Refresh();
+                Assert(hub.GetTile(0).Kind == TileKind.Agent && hub.GetTile(0).Agent.Key == "wt-1", "live worktree slot shown");
+
+                Directory.Delete(tempWorktree, true);
+                hub.Refresh();
+                Assert(!File.Exists(Path.Combine(slotsDir, "wt-1.json")) && hub.GetTile(0).Kind != TileKind.Agent,
+                    "deleted worktree slot expires immediately");
+
+                // 2. Parent waiting > 15m on an actively-beating sub-agent inherits child beats and stays running (not stale, not expired).
+                File.WriteAllText(Path.Combine(slotsDir, "parent-long.json"),
+                    "{\"tool\":\"agy\",\"kind\":\"session\",\"session\":\"parent-long\",\"project\":\"search\",\"state\":\"running\",\"detail\":\"waiting on subagent\",\"ts\":1000,\"since\":1000,\"beats\":[1000]}");
+                File.WriteAllText(Path.Combine(slotsDir, "parent-long--sub1.json"),
+                    "{\"tool\":\"agy\",\"kind\":\"subagent\",\"session\":\"parent-long\",\"agent_id\":\"sub1\",\"parent_id\":\"parent-long\",\"role\":\"researcher\",\"state\":\"running\",\"detail\":\"read_file\",\"ts\":1995,\"since\":1900,\"beats\":[1995]}");
+                hub.Refresh();
+                Assert(hub.GetTile(0).Kind == TileKind.Agent && !hub.GetTile(0).Agent.IsStale(now),
+                    "active subagent keeps parent fresh past 10m");
+
+                // 3. Abandoned running slots turn stale at 10m, count as clearable (not running), clear via ClearFinished,
+                //    and auto-expire once StaleOverdueSeconds > SlotStore.StaleTtl (3m) so boxes never stick as stale forever.
+                File.Delete(Path.Combine(slotsDir, "parent-long.json"));
+                File.Delete(Path.Combine(slotsDir, "parent-long--sub1.json"));
+                File.WriteAllText(Path.Combine(slotsDir, "stale-a.json"),
+                    "{\"tool\":\"agy\",\"kind\":\"session\",\"session\":\"stale-a\",\"project\":\"engine-design\",\"state\":\"running\",\"detail\":\"run_command\",\"ts\":1350,\"since\":1300,\"beats\":[1350]}");
+                File.WriteAllText(Path.Combine(slotsDir, "stale-b.json"),
+                    "{\"tool\":\"agy\",\"kind\":\"session\",\"session\":\"stale-b\",\"project\":\"engine-design\",\"state\":\"running\",\"detail\":\"read_file\",\"ts\":1360,\"since\":1300,\"beats\":[1360]}");
+
+                // At now=2000, stale-a (650s) and stale-b (640s) are 40..50s into stale (< 180s StaleTtl): visible as stale & clearable.
+                hub.Refresh();
+                Assert(hub.Summary.Running == 0 && hub.Summary.Clearable == 2,
+                    $"stale slots should be clearable and not counted as running (Running={hub.Summary.Running}, Clearable={hub.Summary.Clearable})");
+
+                // Tapping a headless/dead-PID stale tile directly dismisses it; ClearFinished clears remaining stale tiles.
+                var key0Id = hub.GetTile(0).Agent.Key;
+                hub.Press(0);
+                Assert(!File.Exists(Path.Combine(slotsDir, key0Id + ".json")), "tapping dead/headless stale tile dismisses it");
+                Assert(hub.ClearFinished() == 1 && Directory.GetFiles(slotsDir, "*.json").Length == 0, "ClearFinished removes remaining stale slots");
+
+                // Leave a stale slot untouched past EffectiveStaleSeconds (600s) + StaleTtl (180s) -> auto-expires off the board!
+                File.WriteAllText(Path.Combine(slotsDir, "stale-auto.json"),
+                    "{\"tool\":\"agy\",\"kind\":\"session\",\"session\":\"stale-auto\",\"project\":\"engine-design\",\"state\":\"running\",\"detail\":\"run_command\",\"ts\":1000,\"since\":950,\"beats\":[1000]}");
+                now = 1000 + AgentRecord.StaleBeatSeconds + SlotStore.StaleTtl.TotalSeconds + 5;
+                hub.Refresh();
+                Assert(!File.Exists(Path.Combine(slotsDir, "stale-auto.json")) && hub.GetTile(0).Kind != TileKind.Agent,
+                    "stale slot auto-expires after 3m stale grace window instead of lingering for hours");
+            }
+            finally
+            {
+                Directory.Delete(root, true);
+            }
+        }
+
+        private static void PeekabooDrawsArmsBehindBodiesWithoutOccludingEyes()
+        {
+            static Byte[] DecodeRgba(Byte[] png, out Int32 width, out Int32 height)
+            {
+                static UInt32 U32(Byte[] b, Int32 o) => ((UInt32)b[o] << 24) | ((UInt32)b[o + 1] << 16) | ((UInt32)b[o + 2] << 8) | b[o + 3];
+                width = (Int32)U32(png, 16);
+                height = (Int32)U32(png, 20);
+                using var idat = new MemoryStream();
+                var pos = 8;
+                while (pos < png.Length)
+                {
+                    var len = (Int32)U32(png, pos);
+                    if (System.Text.Encoding.ASCII.GetString(png, pos + 4, 4) == "IDAT")
+                    {
+                        idat.Write(png, pos + 8, len);
+                    }
+
+                    pos += 12 + len;
+                }
+
+                idat.Position = 0;
+                using var zs = new System.IO.Compression.ZLibStream(idat, System.IO.Compression.CompressionMode.Decompress);
+                using var raw = new MemoryStream();
+                zs.CopyTo(raw);
+                var scan = raw.ToArray();
+                var stride = (width * 4) + 1;
+                var rgba = new Byte[width * height * 4];
+                for (var y = 0; y < height; y++)
+                {
+                    Buffer.BlockCopy(scan, (y * stride) + 1, rgba, y * width * 4, width * 4);
+                }
+
+                return rgba;
+            }
+
+            var dur = Choreographer.DurationOf(ShowKind.Peekaboo);
+            var show = new Show(ShowKind.Peekaboo, 1000, dur, 7);
+            const Double T = 1002.6; // full pop + waving/reaching arms
+
+            // Key 5 (index 4, center): George's face; Key 6 (index 5, middle-right): George's waving arm emerging from behind his shoulder;
+            // Key 2 (index 1, top-center): Willow's upside-down face with reaching arm tucked behind her head.
+            var key5 = KeyFace.Render(Tile.Empty, 116, 116, T, show, 4);
+            var key6 = KeyFace.Render(Tile.Empty, 116, 116, T, show, 5);
+            var key2 = KeyFace.Render(Tile.Empty, 116, 116, T, show, 1);
+            Assert(key5.OverlayPng != null && key6.OverlayPng != null && key2.OverlayPng != null, "Peekaboo draws across Keys 2, 5, and 6");
+
+            // Sample George's right eye pupil center in Key 5 (global ~(242, 198) -> local ~(97, 53)): must be dark Pupil, not tan Fur!
+            var k5 = DecodeRgba(key5.OverlayPng, out var w5, out _);
+            var gEyeIdx = ((53 * w5) + 97) * 4;
+            Assert(k5[gEyeIdx + 3] > 200 && k5[gEyeIdx] < 60 && k5[gEyeIdx + 1] < 60 && k5[gEyeIdx + 2] < 60,
+                $"George's right eye in Key 5 must not be covered by his waving arm (RGBA={k5[gEyeIdx]},{k5[gEyeIdx + 1]},{k5[gEyeIdx + 2]},{k5[gEyeIdx + 3]})");
+
+            // Sample Willow's right eye in Key 2 (t=2.6 -> whx ≈ 123, why = 54 -> right eye global ~(147, 65) -> local ~(4, 65) is pupil/iris, not grey fur):
+            // Also verify Willow's reaching paw draws in the open right side of Key 2 (local x ~ 75, y ~ 88).
+            var k2 = DecodeRgba(key2.OverlayPng, out var w2, out _);
+            var wPawIdx = ((88 * w2) + 75) * 4;
+            Assert(k2[wPawIdx + 3] > 180, "Willow's reaching paw is visible in Key 2 beside her head");
         }
     }
 

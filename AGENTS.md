@@ -61,7 +61,7 @@ agentpad instructions --harness codex                                      # pri
 ### Build and test commands
 
 ```bash
-dotnet run --project tests/AgentPad.Tests     # 46 C# unit & adversarial tests
-bash tests/hooks-test.sh                      # 68 hook, CLI, async ask, MCP, harness instructions, meter, alert, install & uninstall tests
+dotnet run --project tests/AgentPad.Tests     # 48 C# unit & adversarial tests
+bash tests/hooks-test.sh                      # 71 hook, CLI, async ask, MCP, harness instructions, meter, alert, install & uninstall tests
 dotnet build -c Release -p:StubPluginApi=true src/AgentPadPlugin/AgentPadPlugin.csproj
 ```

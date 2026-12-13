@@ -576,14 +576,20 @@ namespace AgentPad.Core
                 for (var i = 0; i < records.Count; i++)
                 {
                     var r = records[i];
+                    var isStale = r.IsStale(now);
                     if (r.IsUnacknowledgedAlert)
                     {
                         alertCount++;
                         urgentWaiting = true;
                     }
-                    else if (r.State == AgentState.Done || r.State == AgentState.Idle || r.State == AgentState.Error)
+                    else if (r.State == AgentState.Done || r.State == AgentState.Idle || r.State == AgentState.Error || isStale)
                     {
                         clearableCount++;
+                    }
+
+                    if (isStale)
+                    {
+                        continue;
                     }
 
                     switch (r.State)
@@ -1011,7 +1017,19 @@ namespace AgentPad.Core
                             target = target.Subagents[0];
                         }
 
-                        ActivateAgentTarget(target);
+                        if (tile.Agent.IsStale(nowTs)
+                            && String.IsNullOrEmpty(target.OpenTarget)
+                            && String.IsNullOrEmpty(target.Tty)
+                            && (target.Pid <= 0 || !SlotStore.IsProcessAlive(target.Pid)))
+                        {
+                            this._store.Delete(tile.Agent.Key);
+                            this.Refresh();
+                            this.SteeringChanged?.Invoke();
+                        }
+                        else
+                        {
+                            ActivateAgentTarget(target);
+                        }
                     }
 
                     break;
@@ -1383,9 +1401,11 @@ namespace AgentPad.Core
             var n = 0;
             lock (this._gate)
             {
+                var now = this._clock();
                 foreach (var r in this._store.Load())
                 {
-                    if (!r.IsUnacknowledgedAlert && (r.State == AgentState.Done || r.State == AgentState.Idle || r.State == AgentState.Error))
+                    if (!r.IsUnacknowledgedAlert
+                        && (r.State == AgentState.Done || r.State == AgentState.Idle || r.State == AgentState.Error || r.IsStale(now)))
                     {
                         this._store.Delete(r.Key);
                         n++;

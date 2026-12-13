@@ -338,23 +338,28 @@ namespace AgentPad.Core
                 return false;
             }
 
-            JsonObject MakeHook() => new JsonObject
+            JsonObject MakeHook(String ev) => new JsonObject
             {
                 ["type"] = "command",
-                ["command"] = cmd,
+                ["command"] = $"{cmd} {ev}",
                 ["timeout"] = 5,
             };
 
             root["agentpad"] = new JsonObject
             {
                 ["enabled"] = true,
-                ["SessionStart"] = new JsonArray(MakeHook()),
-                ["PreInvocation"] = new JsonArray(MakeHook()),
-                ["Stop"] = new JsonArray(MakeHook()),
+                ["SessionStart"] = new JsonArray(MakeHook("SessionStart")),
+                ["PreInvocation"] = new JsonArray(MakeHook("PreInvocation")),
+                ["Stop"] = new JsonArray(MakeHook("Stop")),
                 ["PreToolUse"] = new JsonArray(new JsonObject
                 {
                     ["matcher"] = ".*",
-                    ["hooks"] = new JsonArray(MakeHook()),
+                    ["hooks"] = new JsonArray(MakeHook("PreToolUse")),
+                }),
+                ["PostToolUse"] = new JsonArray(new JsonObject
+                {
+                    ["matcher"] = ".*",
+                    ["hooks"] = new JsonArray(MakeHook("PostToolUse")),
                 }),
             };
 

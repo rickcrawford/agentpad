@@ -23,6 +23,7 @@ EVENT=""; SID=""; AID=""; ATYPE=""; CWD=""; PROJECT=""; NAME=""; HARNESS=""; MOD
 # One jq call pulls out every field we need, across the four tools' payload shapes.
 eval "$(printf '%s' "$IN" | jq -r '
   def s: if . == null then "" else tostring end;
+  def ne: if . == null or . == "" then null else . end;
   def clean: gsub("[\\n\\r\\t]"; " ") | .[0:160];
   "EVENT=" + ((.hook_event_name // .hookEventName // .type) | s | @sh),
   "SID=" + ((.session_id // .conversationId // .conversation_id // ."thread-id") | s | @sh),
@@ -32,7 +33,7 @@ eval "$(printf '%s' "$IN" | jq -r '
   "PROJECT=" + ((.project) | s | clean | @sh),
   "NAME=" + ((.name) | s | clean | @sh),
   "HARNESS=" + ((.harness) | s | clean | @sh),
-  "MODEL=" + ((.model) | s | clean | @sh),
+  "MODEL=" + (((.model | ne) // (if (.modelName | s) != "auto" then (.modelName | ne) else null end)) | s | clean | @sh),
   "TASK=" + ((.task) | s | clean | @sh),
   "STEP=" + ((.step) | s | clean | @sh),
   "PARENT_ID=" + ((.parent_id) | s | @sh),
@@ -40,7 +41,7 @@ eval "$(printf '%s' "$IN" | jq -r '
   "NTYPE=" + ((.notification_type) | s | @sh),
   "TOOLNAME=" + ((.tool_name // .toolCall.name) | s | @sh),
   "MESSAGE=" + ((.message // .last_assistant_message // ."last-assistant-message") | s | clean | @sh),
-  "ERR=" + ((.error_type // .error // .reason // (if .terminationReason == "error" then "error" else null end)) | s | clean | @sh),
+  "ERR=" + (((.error_type | ne) // (.error | ne) // (.reason | ne) // (if ((.terminationReason // "") | s | ascii_downcase) == "error" then "error" else null end)) | s | clean | @sh),
   "PROGRESS=" + ((.progress) | s | @sh),
   "TTL=" + ((.ttl) | s | @sh),
   "OPEN_TARGET=" + ((.open) | s | .[0:2048] | @sh),
@@ -49,18 +50,23 @@ eval "$(printf '%s' "$IN" | jq -r '
 ' 2>/dev/null)" || exit 0
 EVENT="${EVENT_ARG:-${EVENT:-}}"
 CWD="${CWD:-$PWD}"
+CWD_EXISTS=0; [ -n "$CWD" ] && [ -d "$CWD" ] && CWD_EXISTS=1
 
-# Find the agent's own process (first ancestor that owns a terminal and isn't a shell),
-# so AgentPad can drop the slot if the agent crashes, and jump to its terminal tab.
+# Find the agent's own process (nearest non-shell ancestor, even when headless / tty == "??") so AgentPad
+# drops the slot as soon as that process exits, and keep walking up to capture any controlling terminal TTY.
 PID=0; TTY=""; SHELL_TTY=""; P=$PPID
 for _ in 1 2 3 4 5 6; do
   [ -n "$P" ] && [ "$P" -gt 1 ] 2>/dev/null || break
   T="$(ps -o tty= -p "$P" 2>/dev/null | tr -d ' ')"
   C="$(basename "$(ps -o comm= -p "$P" 2>/dev/null)" 2>/dev/null)"
+  IS_SHELL=0
+  case "$C" in sh|bash|zsh|dash|fish|-sh|-bash|-zsh) IS_SHELL=1 ;; esac
+  [ "$IS_SHELL" = 0 ] && [ "$PID" -eq 0 ] && PID="$P"
   if [ -n "$T" ] && [ "$T" != "??" ] && [ "$T" != "?" ]; then
     [ -n "$SHELL_TTY" ] || SHELL_TTY="/dev/${T#/dev/}"
-    case "$C" in sh|bash|zsh|dash|fish|-sh|-bash|-zsh) ;; *) PID="$P"; TTY="/dev/${T#/dev/}"; break ;; esac
+    if [ "$IS_SHELL" = 0 ] && [ -z "$TTY" ]; then TTY="/dev/${T#/dev/}"; fi
   fi
+  [ "$PID" -gt 0 ] && [ -n "$TTY" ] && break
   P="$(ps -o ppid= -p "$P" 2>/dev/null | tr -d ' ')"
 done
 [ -n "$TTY" ] || TTY="$SHELL_TTY"   # called from a plain shell script: still jump to its terminal
@@ -74,8 +80,8 @@ DETAIL="$TOOLNAME"
 case "$EVENT" in
   SessionStart)                                      STATE=idle; DETAIL="" ;;
   UserPromptSubmit|BeforeAgent|PreInvocation)        STATE=running; DETAIL="" ;;
-  PreToolUse|BeforeTool)                             STATE=running; BEAT=1 ;;
-  PostToolUse|AfterTool|PostToolUseFailure|PermissionDenied|SubagentStart)
+  PreToolUse|BeforeTool|PostToolUse|AfterTool)       STATE=running; BEAT=1 ;;
+  PostToolUseFailure|PermissionDenied|SubagentStart)
                                                      STATE=running ;;
   PermissionRequest|approval-requested)              STATE=needs_you ;;
   Notification)
@@ -119,7 +125,7 @@ printf '%s' "$PREV" | jq -c \
   --arg ttl "$TTL" --arg open_t "$OPEN_TARGET" --arg sticky "$STICKY" --arg alevel "$ALERT_LEVEL" \
   --arg cwd "$CWD" --arg state "$STATE" --arg event "$EVENT" \
   --arg detail "$DETAIL" --arg tty "$TTY" --arg progress "$PROGRESS" --argjson pid "${PID:-0}" --argjson now "$NOW" --argjson beat "$BEAT" \
-  --argjson cli "${AGENTPAD_CLI:-0}" '
+  --argjson cli "${AGENTPAD_CLI:-0}" --argjson cwd_ok "$CWD_EXISTS" '
   (if type == "object" then . else {} end) as $p |
   ({
     tool: $tool, kind: $kind, session: $session, agent: $agent,
@@ -132,6 +138,7 @@ printf '%s' "$PREV" | jq -c \
     since: (if $state == ($p.state // "") then ($p.since // $now) else $now end),
     beats: ((($p.beats // []) + (if $beat == 1 then [$now] else [] end)) | map(select(. > $now - 86400)) | .[-24:])
   }
+  + (if ($cwd_ok == 1 or ($cwd == ($p.cwd // "") and ($p.cwd_exists == true))) then { cwd_exists: true } else {} end)
   + (if (($state == "running" or $state == "needs_you") and ($p.stop_requested == true)) then { stop_requested: true, stop_requested_at: ($p.stop_requested_at // 0) } else {} end)
   + (if ($name != "" or ($p.name // "") != "") then { name: (if $name != "" then $name else $p.name end) } else {} end)
   + (if ($harness != "" or ($p.harness // "") != "") then { harness: (if $harness != "" then $harness else $p.harness end) } else {} end)
